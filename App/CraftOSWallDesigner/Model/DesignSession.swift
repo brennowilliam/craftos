@@ -57,7 +57,15 @@ final class DesignSession {
     func addObstruction(_ o: Obstruction) {
         // Replace a detection at nearly the same spot instead of stacking duplicates.
         wall.obstructions.removeAll { abs(($0.centerX - o.centerX).inches) < 2 && abs(($0.centerY - o.centerY).inches) < 2 }
-        wall.obstructions.append(o)
+        // Each AR visit restarts its numbering, so make the id unique on this wall.
+        var added = o
+        let prefix = String(o.id.prefix { !$0.isNumber })
+        var n = 1
+        while wall.obstructions.contains(where: { $0.id == added.id }) {
+            added.id = "\(prefix)\(n)"
+            n += 1
+        }
+        wall.obstructions.append(added)
     }
 
     func confirmObstruction(_ id: String, keep: Bool) {

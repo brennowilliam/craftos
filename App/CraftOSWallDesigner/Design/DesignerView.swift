@@ -17,7 +17,7 @@ struct DesignerView: View {
                     ReadinessBadge(readiness: layout.readiness)
                     Text(summaryLine(layout)).font(.footnote).foregroundStyle(.secondary)
                 case .failure(let error):
-                    Label("\(error)", systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    Label(String(describing: error), systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 }
             }
 

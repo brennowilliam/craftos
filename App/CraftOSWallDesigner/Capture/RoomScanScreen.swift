@@ -8,8 +8,11 @@ import RoomPlan
 struct RoomScanScreen: View {
     @Binding var path: [Route]
     @Environment(DesignSession.self) private var session
-    @State private var finishRequested = false
+    @State private var phase: Phase = .scanning
+    @State private var scanID = 0
     @State private var errorText: String?
+
+    private enum Phase { case scanning, processing, finished }
 
     static var isSupported: Bool {
         #if canImport(RoomPlan) && !targetEnvironment(simulator)
@@ -22,7 +25,8 @@ struct RoomScanScreen: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             #if canImport(RoomPlan) && !targetEnvironment(simulator)
-            RoomCaptureRepresentable(finishRequested: $finishRequested) { result in
+            RoomCaptureRepresentable(finishRequested: phase != .scanning) { result in
+                phase = .finished
                 switch result {
                 case .success(let room):
                     let walls = RoomPlanImport.walls(from: room)
@@ -33,6 +37,7 @@ struct RoomScanScreen: View {
                     errorText = error.localizedDescription
                 }
             }
+            .id(scanID)   // a new id starts a fresh capture
             .ignoresSafeArea()
             #else
             Text("Scanning needs a LiDAR device.").padding()
@@ -40,20 +45,36 @@ struct RoomScanScreen: View {
 
             VStack(spacing: 12) {
                 if let e = errorText { Text(e).font(.footnote).padding(8).background(.thinMaterial, in: .rect(cornerRadius: 8)) }
-                Button(finishRequested ? "Processing…" : "Done scanning") { finishRequested = true }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(finishRequested)
+                Button(buttonTitle) {
+                    if phase == .finished {
+                        errorText = nil
+                        scanID += 1
+                        phase = .scanning
+                    } else {
+                        phase = .processing
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(phase == .processing)
             }
             .padding(.bottom, 30)
         }
         .navigationTitle("Scan")
         .navigationBarTitleDisplayMode(.inline)
     }
+
+    private var buttonTitle: String {
+        switch phase {
+        case .scanning: return "Done scanning"
+        case .processing: return "Processing…"
+        case .finished: return "Scan again"
+        }
+    }
 }
 
 #if canImport(RoomPlan) && !targetEnvironment(simulator)
 struct RoomCaptureRepresentable: UIViewRepresentable {
-    @Binding var finishRequested: Bool
+    let finishRequested: Bool
     var onResult: (Result<CapturedRoom, Error>) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onResult: onResult) }
@@ -74,9 +95,13 @@ struct RoomCaptureRepresentable: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: RoomCaptureView, coordinator: Coordinator) {
+        // Leaving the screen discards the scan, so a late result must not navigate.
+        coordinator.onResult = { _ in }
         if !coordinator.stopped { view.captureSession.stop() }
     }
 
+    // NSCoding needs a stable Objective-C name for a nested class.
+    @objc(CraftOSRoomCaptureCoordinator)
     final class Coordinator: NSObject, RoomCaptureViewDelegate {
         var onResult: (Result<CapturedRoom, Error>) -> Void
         weak var view: RoomCaptureView?
