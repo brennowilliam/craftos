@@ -145,6 +145,7 @@ public struct WallLayout: Hashable, Codable, Sendable {
     public var fields: [Rect]
     /// Areas the treatment keeps clear of (openings plus casing).
     public var keepOuts: [Rect]
+    public var openings: [Opening]
     public var obstructions: [Obstruction]
     public var issues: [LayoutIssue]
     public var summary: LayoutSummary

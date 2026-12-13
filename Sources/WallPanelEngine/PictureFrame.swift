@@ -157,7 +157,7 @@ public enum PictureFrame {
 
         return WallLayout(
             wallId: wall.id, style: "pictureFrame", wall: wall.bounds, region: region, profiles: [o.profile],
-            pieces: pieces, fields: fields, keepOuts: keepOuts, obstructions: wall.obstructions,
+            pieces: pieces, fields: fields, keepOuts: keepOuts, openings: wall.openings, obstructions: wall.obstructions,
             issues: issues.sorted { $0.severity > $1.severity },
             summary: LayoutSupport.summary(pieces: pieces, columns: nil, rows: o.rows, clearColumnWidth: typicalWidth,
                                            clearRowHeight: typicalHeight, frameCount: frameNo),

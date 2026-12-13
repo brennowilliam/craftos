@@ -163,7 +163,7 @@ public enum BoardAndBatten {
         let profiles = o.rail.id == o.battenProfile.id ? [o.battenProfile] : [o.rail, o.battenProfile]
         return WallLayout(
             wallId: wall.id, style: "boardAndBatten", wall: wall.bounds, region: region, profiles: profiles,
-            pieces: clipped, fields: fields, keepOuts: keepOuts, obstructions: wall.obstructions,
+            pieces: clipped, fields: fields, keepOuts: keepOuts, openings: wall.openings, obstructions: wall.obstructions,
             issues: issues.sorted { $0.severity > $1.severity },
             summary: LayoutSupport.summary(pieces: clipped, columns: C, rows: R, clearColumnWidth: clearW,
                                            clearRowHeight: clearH, frameCount: nil),

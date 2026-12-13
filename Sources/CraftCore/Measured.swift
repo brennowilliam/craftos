@@ -84,9 +84,12 @@ extension Measured: Codable {
     enum CodingKeys: String, CodingKey { case value, source, uncertainty, status, note, capturedAt }
 
     public init(from decoder: Decoder) throws {
-        if let bare = try? decoder.singleValueContainer().decode(Length.self) {
-            self.init(bare)
-            return
+        if let single = try? decoder.singleValueContainer() {
+            if single.decodeNil() == false, (try? single.decode(Double.self)) != nil || (try? single.decode(String.self)) != nil {
+                // Bare length: let its own error (e.g. a missing unit) surface.
+                self.init(try single.decode(Length.self))
+                return
+            }
         }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let source = try c.decodeIfPresent(MeasurementSource.self, forKey: .source) ?? .manual
