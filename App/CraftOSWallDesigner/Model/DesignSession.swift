@@ -1,0 +1,81 @@
+import Foundation
+import Observation
+import CraftCore
+import WallPanelEngine
+import CutList
+
+enum StyleKind: String, CaseIterable, Identifiable {
+    case boardAndBatten = "Board & batten"
+    case pictureFrame = "Picture frame"
+    var id: String { rawValue }
+}
+
+/// Everything the user is designing right now. The engine is pure and fast, so the layout is
+/// recomputed on every change instead of cached.
+@Observable
+final class DesignSession {
+    var walls: [WallSpec] = []
+    var wall: WallSpec = WallSpec(width: .scanned(.inches(144)), height: .scanned(.inches(96)))
+    var extent = TreatmentExtent(bottom: .inches(5.5))
+    var styleKind: StyleKind = .boardAndBatten
+    var boardAndBatten = BoardAndBattenOptions(columns: 6, rows: 3, railProfile: .oneByFour, bottomRail: false)
+    var pictureFrame = PictureFrameOptions()
+    var cutListOptions = CutListOptions()
+
+    var style: PanelStyle {
+        switch styleKind {
+        case .boardAndBatten: return .boardAndBatten(boardAndBatten)
+        case .pictureFrame: return .pictureFrame(pictureFrame)
+        }
+    }
+
+    var request: WallDesignRequest { WallDesignRequest(wall: wall, extent: extent, style: style) }
+
+    var layoutResult: Result<WallLayout, Error> {
+        Result { try WallPanelEngine.layout(request) }
+    }
+
+    var layout: WallLayout? { try? layoutResult.get() }
+
+    var cutList: CutListResult? { layout.map { CutListBuilder.build($0, options: cutListOptions) } }
+
+    var alternatives: [WallPanelEngine.Alternative] { WallPanelEngine.alternatives(request, limit: 3) }
+
+    func select(_ w: WallSpec) {
+        wall = w
+        // Full-height treatments stop at a typical 5 1/2" baseboard.
+        extent = TreatmentExtent(bottom: .inches(5.5))
+    }
+
+    func apply(_ alt: WallPanelEngine.Alternative) {
+        switch alt.style {
+        case .boardAndBatten(let o): boardAndBatten = o; styleKind = .boardAndBatten
+        case .pictureFrame(let o): pictureFrame = o; styleKind = .pictureFrame
+        }
+    }
+
+    func addObstruction(_ o: Obstruction) {
+        // Replace a detection at nearly the same spot instead of stacking duplicates.
+        wall.obstructions.removeAll { abs(($0.centerX - o.centerX).inches) < 2 && abs(($0.centerY - o.centerY).inches) < 2 }
+        wall.obstructions.append(o)
+    }
+
+    func confirmObstruction(_ id: String, keep: Bool) {
+        if keep {
+            if let i = wall.obstructions.firstIndex(where: { $0.id == id }) { wall.obstructions[i].confirmed = true }
+        } else {
+            wall.obstructions.removeAll { $0.id == id }
+        }
+    }
+
+    func loadDemoWall() {
+        let w = WallSpec(
+            id: "demo", name: "Demo accent wall",
+            width: .scanned(.inches(139.75)), height: .scanned(.inches(96.25)),
+            openings: [Opening(id: "W1", kind: .window, x: .scanned(.inches(48)), y: .scanned(.inches(34)),
+                               width: .scanned(.inches(36)), height: .scanned(.inches(50)), casingWidth: .inches(3.5))],
+            obstructions: [Obstruction(id: "O1", kind: .outlet, centerX: .inches(22), centerY: .inches(16))])
+        walls = [w]
+        select(w)
+    }
+}
