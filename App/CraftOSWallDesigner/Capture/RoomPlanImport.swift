@@ -9,8 +9,16 @@ import RoomPlan
 /// Every value is marked as a LiDAR measurement: good for design and quantities, not for cutting.
 enum RoomPlanImport {
 
-    static func walls(from room: CapturedRoom) -> [WallSpec] {
-        let center = roomCenter(room)
+    struct ScannedWall {
+        var spec: WallSpec
+        /// Bottom-left corner in the scan's world coordinates: x right, y up, z into the room.
+        var placement: simd_float4x4
+    }
+
+    /// `viewer` is where the phone was when the scan ended. It decides which side of a wall is the
+    /// inside when too few walls were scanned for their centre to tell.
+    static func walls(from room: CapturedRoom, viewer: SIMD3<Float>?) -> [ScannedWall] {
+        let inside = room.walls.count >= 3 ? roomCenter(room) : (viewer ?? roomCenter(room))
         let cutouts = room.doors + room.windows + room.openings
         return room.walls.enumerated().map { index, wall in
             let w = Double(wall.dimensions.x), h = Double(wall.dimensions.y)
@@ -18,7 +26,7 @@ enum RoomPlanImport {
             let wallPos = SIMD3<Float>(wall.transform.columns.3.x, wall.transform.columns.3.y, wall.transform.columns.3.z)
             let normal = SIMD3<Float>(wall.transform.columns.2.x, wall.transform.columns.2.y, wall.transform.columns.2.z)
             // Local +z should face the viewer inside the room; otherwise left and right are swapped.
-            let mirrored = simd_dot(normal, center - wallPos) < 0
+            let mirrored = simd_dot(normal, inside - wallPos) < 0
 
             var openings: [Opening] = []
             for (n, c) in cutouts.enumerated() where belongs(c, to: wall, inverse: inverse) {
@@ -40,9 +48,20 @@ enum RoomPlanImport {
                     // Scans do not see casing; assume a common 2 1/4" until the user edits it.
                     casingWidth: .inches(2.25)))
             }
-            return WallSpec(id: "wall-\(index + 1)", name: "Wall \(index + 1)",
-                            width: .scanned(.meters(w)), height: .scanned(.meters(h)), openings: openings)
+            let spec = WallSpec(id: "wall-\(index + 1)", name: "Wall \(index + 1)",
+                                width: .scanned(.meters(w)), height: .scanned(.meters(h)), openings: openings)
+            return ScannedWall(spec: spec, placement: placement(of: wall, mirrored: mirrored))
         }
+    }
+
+    static func placement(of wall: CapturedRoom.Surface, mirrored: Bool) -> simd_float4x4 {
+        var t = wall.transform
+        if mirrored {   // turn around the vertical axis so z faces into the room
+            t.columns.0 = -t.columns.0
+            t.columns.2 = -t.columns.2
+        }
+        t.columns.3 -= t.columns.0 * (wall.dimensions.x / 2) + t.columns.1 * (wall.dimensions.y / 2)
+        return t
     }
 
     static func belongs(_ c: CapturedRoom.Surface, to wall: CapturedRoom.Surface, inverse: simd_float4x4) -> Bool {

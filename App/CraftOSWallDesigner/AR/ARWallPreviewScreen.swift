@@ -4,8 +4,9 @@ import RealityKit
 import CraftCore
 import WallPanelEngine
 
-/// Shows the layout on the real wall. The user taps the wall near its left and right corners to
-/// anchor it, then can tap outlets or run detection. The taps only need to be on the wall: the
+/// Shows the layout on the real wall. A scanned wall appears by itself, because the preview keeps
+/// using the scan's AR session. For other walls, or to place it again, the user taps the wall near its left and right corners to
+/// anchor it. Then they can tap outlets or run detection. The taps only need to be on the wall: the
 /// floor height and, where the LiDAR mesh shows them, the true corners are worked out from the scan.
 struct ARWallPreviewScreen: View {
     @Environment(DesignSession.self) private var session
@@ -25,7 +26,7 @@ struct ARWallPreviewScreen: View {
     #if !targetEnvironment(simulator)
     var arBody: some View {
         ZStack(alignment: .bottom) {
-            ARViewContainer(controller: controller, layout: session.layout) { obstruction in
+            ARViewContainer(controller: controller, layout: session.layout, scanned: session.scannedPlacement) { obstruction in
                 session.addObstruction(obstruction)
             }
             .ignoresSafeArea()
@@ -42,14 +43,26 @@ struct ARWallPreviewScreen: View {
                     .font(.caption)
                 }
                 HStack {
-                    Button("Reset") { controller.reset() }
+                    if controller.placedFromScan {
+                        Button("Re-place by tapping") { controller.reset() }
+                    } else {
+                        Button("Reset") { controller.reset() }
+                        if let scanned = session.scannedPlacement {
+                            Button("Use scan") { controller.placeFromScan(scanned, layout: session.layout) }
+                        }
+                    }
                     Toggle("Tap outlets", isOn: $controller.outletMode).toggleStyle(.button)
                         .disabled(!controller.isPlaced)
                     Button("Detect") { controller.detectOutlets() }
                         .disabled(!controller.isPlaced)
                 }
                 .buttonStyle(.borderedProminent)
+                .font(.footnote)
+                Text(controller.status)
+                    .font(.caption2.monospaced())
+                    .padding(6).background(.thinMaterial, in: .rect(cornerRadius: 6))
             }
+            .padding(.horizontal, 8)
             .padding(.bottom, 24)
         }
         .navigationTitle("AR preview")
@@ -66,6 +79,9 @@ final class ARPreviewController {
 
     var instruction = ARPreviewController.firstInstruction
     var isPlaced = false
+    var placedFromScan = false
+    /// What AR sees right now, shown on screen so a screenshot explains a failure.
+    var status = "starting…"
     var isMapping = false
     var outletMode = false
     /// Corner-to-corner width. Only set when both real corners were found, not just tapped near.
@@ -79,6 +95,7 @@ final class ARPreviewController {
     @ObservationIgnored private var wallTransform: simd_float4x4?
     @ObservationIgnored private var floorFound = false
     @ObservationIgnored private var lowestTapY: Float = 0
+    @ObservationIgnored private var lastTap = "none"
     @ObservationIgnored private var lastLayout: WallLayout?
     @ObservationIgnored private var obstructionCounter = 0
     /// Changes on reset so a pending retry from before it is dropped.
@@ -91,8 +108,45 @@ final class ARPreviewController {
         markers = []
         anchor = nil; wallTransform = nil; leftTap = nil; lastLayout = nil
         floorFound = false
-        isPlaced = false; isMapping = false; outletMode = false; measuredWidth = nil
+        isPlaced = false; placedFromScan = false; isMapping = false; outletMode = false; measuredWidth = nil
         instruction = Self.firstInstruction
+    }
+
+    /// Puts the layout where the room scan found this wall.
+    func placeFromScan(_ t: simd_float4x4, layout: WallLayout?) {
+        reset()
+        wallTransform = t
+        floorFound = true
+        let a = AnchorEntity(world: t)
+        arView?.scene.addAnchor(a)
+        anchor = a
+        isPlaced = true
+        placedFromScan = true
+        instruction = "Point the phone at the wall you scanned. The trim should be on it."
+        DebugLog.write("placed from scan at \(DebugLog.text(SIMD3(t.columns.3.x, t.columns.3.y, t.columns.3.z))), layout \(layout == nil ? "missing" : "ok")")
+        render(layout, force: true)
+    }
+
+    func update(_ frame: ARFrame) {
+        let tracking: String
+        switch frame.camera.trackingState {
+        case .normal: tracking = "tracking ok"
+        case .notAvailable: tracking = "no tracking"
+        case .limited(.initializing): tracking = "starting"
+        case .limited(.relocalizing): tracking = "finding room"
+        case .limited(.excessiveMotion): tracking = "too fast"
+        case .limited(.insufficientFeatures): tracking = "too dark/plain"
+        case .limited: tracking = "limited"
+        }
+        let planes = frame.anchors.compactMap { $0 as? ARPlaneAnchor }
+        let vertical = planes.filter { $0.alignment == .vertical }.count
+        let mesh = frame.anchors.filter { $0 is ARMeshAnchor }.count
+        let placed = placedFromScan ? "scan" : (isPlaced ? "taps" : "no")
+        let new = "\(tracking) · walls \(vertical) floors \(planes.count - vertical) mesh \(mesh) · placed: \(placed) · tap: \(lastTap)"
+        guard new != status else { return }
+        status = new
+        let c = frame.camera.transform.columns.3
+        DebugLog.write("\(new) · camera \(DebugLog.text(SIMD3(c.x, c.y, c.z)))")
     }
 
     func handleTap(at point: CGPoint, layout: WallLayout?) {
@@ -116,6 +170,7 @@ final class ARPreviewController {
             } else {
                 isMapping = false
                 instruction = trackingHint()
+                DebugLog.write("tap missed: \(instruction)")
             }
             return
         }
@@ -130,19 +185,50 @@ final class ARPreviewController {
     }
 
     private func trackingHint() -> String {
-        if case .limited(let reason)? = arView?.session.currentFrame?.camera.trackingState {
-            switch reason {
-            case .insufficientFeatures: return "Too dark or too plain to track. Add light, or include furniture or the floor in view, then tap again."
-            case .excessiveMotion: return "Moving too fast. Hold steadier, then tap again."
-            default: break
-            }
+        guard let camera = arView?.session.currentFrame?.camera else {
+            return "The camera isn't running. Go back and open AR again."
         }
-        return "Can't see that part of the wall yet. Step back 3 to 6 feet, sweep slowly across the wall, then tap again."
+        switch camera.trackingState {
+        case .notAvailable, .limited(.initializing):
+            return "AR is still starting. Move the phone slowly side to side, then tap again."
+        case .limited(.relocalizing):
+            return "Finding the room again. Point at where you started, then tap again."
+        case .limited(.insufficientFeatures):
+            return "Too dark or too plain to track. Add light, or include furniture or the floor in view, then tap again."
+        case .limited(.excessiveMotion):
+            return "Moving too fast. Hold steadier, then tap again."
+        default:
+            return "Couldn't measure that spot. Step a little closer and tap again."
+        }
+    }
+
+    /// LiDAR distance straight from the current frame. Needs no detected wall or finished mesh.
+    private func depthPoint(at point: CGPoint, ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)) -> SIMD3<Float>? {
+        guard let arView, let frame = arView.session.currentFrame, let map = frame.sceneDepth?.depthMap else { return nil }
+        switch frame.camera.trackingState {
+        case .notAvailable, .limited(.initializing), .limited(.relocalizing): return nil   // no stable position yet
+        default: break
+        }
+        let size = arView.bounds.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let image = CGPoint(x: point.x / size.width, y: point.y / size.height)
+            .applying(frame.displayTransform(for: .portrait, viewportSize: size).inverted())
+        guard (0..<1).contains(image.x), (0..<1).contains(image.y) else { return nil }
+        CVPixelBufferLockBaseAddress(map, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(map) else { return nil }
+        let column = Int(image.x * CGFloat(CVPixelBufferGetWidth(map))), row = Int(image.y * CGFloat(CVPixelBufferGetHeight(map)))
+        let depth = base.advanced(by: row * CVPixelBufferGetBytesPerRow(map)).assumingMemoryBound(to: Float32.self)[column]
+        let back = frame.camera.transform.columns.2
+        let direction = simd_normalize(ray.direction)
+        let ahead = simd_dot(direction, -SIMD3<Float>(back.x, back.y, back.z))
+        guard depth.isFinite, depth > 0.1, depth < 6, ahead > 0.1 else { return nil }
+        return ray.origin + direction * (depth / ahead)   // the map stores distance along the camera axis
     }
 
     /// Finds the real surface under a screen point: a detected wall, the LiDAR mesh, then estimates.
     private func surfacePoint(at point: CGPoint) -> SIMD3<Float>? {
-        guard let arView, let ray = arView.ray(through: point) else { return nil }
+        guard let arView, let ray = arView.ray(through: point) else { lastTap = "no ray"; return nil }
         func position(_ hit: ARRaycastResult) -> SIMD3<Float> {
             SIMD3(hit.worldTransform.columns.3.x, hit.worldTransform.columns.3.y, hit.worldTransform.columns.3.z)
         }
@@ -150,14 +236,18 @@ final class ARPreviewController {
         let mesh = meshHit(from: ray.origin, direction: ray.direction, length: 10)
         if let wall, let mesh {
             // A mesh hit well in front means the detected plane is a wall further back.
-            return simd_distance(ray.origin, mesh) < simd_distance(ray.origin, wall) - 0.25 ? mesh : wall
+            let useMesh = simd_distance(ray.origin, mesh) < simd_distance(ray.origin, wall) - 0.25
+            lastTap = useMesh ? "mesh" : "wall"
+            return useMesh ? mesh : wall
         }
-        if let hit = wall ?? mesh { return hit }
-        if let hit = arView.raycast(from: point, allowing: .estimatedPlane, alignment: .any).first { return position(hit) }
+        if let hit = wall ?? mesh { lastTap = wall == nil ? "mesh" : "wall"; return hit }
+        if let hit = arView.raycast(from: point, allowing: .estimatedPlane, alignment: .any).first { lastTap = "estimate"; return position(hit) }
         if let hit = arView.raycast(from: point, allowing: .existingPlaneInfinite, alignment: .vertical).first {
             let p = position(hit)
-            if simd_distance(ray.origin, p) < 10 { return p }
+            if simd_distance(ray.origin, p) < 10 { lastTap = "far wall"; return p }
         }
+        if let p = depthPoint(at: point, ray: ray) { lastTap = "depth"; return p }
+        lastTap = "missed"
         return nil
     }
 
@@ -254,6 +344,7 @@ final class ARPreviewController {
         arView?.scene.addAnchor(a)
         anchor = a
         isPlaced = true
+        DebugLog.write("placed by taps: left \(DebugLog.text(left)) right \(DebugLog.text(right)) gaps \(leftGap ?? -1) \(rightGap ?? -1) floor \(floor ?? -99) design \(designWidth)")
         if !floorFound {
             instruction = "Point the phone at the floor by this wall so the layout can drop into place."
         } else if abs(span - designWidth) > max(0.3, designWidth * 0.15) {
@@ -342,27 +433,43 @@ final class ARPreviewController {
 struct ARViewContainer: UIViewRepresentable {
     let controller: ARPreviewController
     let layout: WallLayout?
+    /// Set when this wall came from a scan whose AR session is still running.
+    let scanned: simd_float4x4?
     let onObstruction: (Obstruction) -> Void
 
     func makeUIView(context: Context) -> ARView {
         let view = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
+        let hub = ARHub.shared
+        if scanned == nil { _ = hub.makeFreshSession() }
+        view.session = hub.session
         let config = ARWorldTrackingConfiguration()
         config.planeDetection = [.horizontal, .vertical]
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
             config.sceneReconstruction = .mesh   // LiDAR: taps work on blank walls
             view.environment.sceneUnderstanding.options.insert(.collision)
         }
-        view.session.delegate = context.coordinator
-        view.session.run(config)
+        let controller = controller
+        hub.onAnchors = { [weak controller] in controller?.anchorsChanged() }
+        hub.onFrame = { [weak controller] in controller?.update($0) }
+        hub.takeOver()
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { config.frameSemantics.insert(.sceneDepth) }
+        hub.session.run(config)   // no reset options: a scanned room keeps its coordinates
+        context.coordinator.keepsRunning = scanned != nil
+        DebugLog.write("AR opened, scanned wall: \(scanned != nil)")
         view.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:))))
         let coaching = ARCoachingOverlayView(frame: view.bounds)
         coaching.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         coaching.session = view.session
-        coaching.goal = .verticalPlane
+        coaching.goal = .tracking
         coaching.isUserInteractionEnabled = false   // never block taps if a plain wall is slow to detect
         view.addSubview(coaching)
         controller.arView = view
         controller.onObstruction = onObstruction
+        if let scanned {
+            // Observable state must not change while SwiftUI is building the view.
+            let layout = layout
+            DispatchQueue.main.async { controller.placeFromScan(scanned, layout: layout) }
+        }
         return view
     }
 
@@ -373,18 +480,19 @@ struct ARViewContainer: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: ARView, coordinator: Coordinator) {
-        view.session.pause()
+        ARHub.shared.onAnchors = nil
+        ARHub.shared.onFrame = nil
+        // A scanned room must keep tracking or its coordinates are lost. Home pauses it.
+        if !coordinator.keepsRunning { view.session.pause() }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(controller: controller) }
 
-    final class Coordinator: NSObject, ARSessionDelegate {
+    final class Coordinator: NSObject {
         let controller: ARPreviewController
         var layout: WallLayout?
+        var keepsRunning = false
         init(controller: ARPreviewController) { self.controller = controller }
-
-        func session(_ session: ARSession, didAdd anchors: [ARAnchor]) { controller.anchorsChanged() }
-        func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) { controller.anchorsChanged() }
 
         @objc func tapped(_ g: UITapGestureRecognizer) {
             guard let view = g.view else { return }

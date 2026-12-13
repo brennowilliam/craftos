@@ -78,5 +78,12 @@ struct HomeView: View {
                 }
             }
         }
+        .onAppear {
+            // Back at the start: stop the camera and drop the last scan's positions.
+            session.scannedPlacements = [:]
+            #if !targetEnvironment(simulator)
+            ARHub.shared.pause()
+            #endif
+        }
     }
 }

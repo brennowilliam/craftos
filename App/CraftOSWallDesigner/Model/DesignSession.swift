@@ -1,4 +1,5 @@
 import Foundation
+import simd
 import Observation
 import CraftCore
 import WallPanelEngine
@@ -15,6 +16,8 @@ enum StyleKind: String, CaseIterable, Identifiable {
 @Observable
 final class DesignSession {
     var walls: [WallSpec] = []
+    /// Where each scanned wall is in the room: wall id -> bottom-left corner, x right, y up, z into the room.
+    var scannedPlacements: [String: simd_float4x4] = [:]
     var wall: WallSpec = WallSpec(width: .scanned(.inches(144)), height: .scanned(.inches(96)))
     var extent = TreatmentExtent(bottom: .inches(5.5))
     var styleKind: StyleKind = .boardAndBatten
@@ -34,6 +37,8 @@ final class DesignSession {
     var layoutResult: Result<WallLayout, Error> {
         Result { try WallPanelEngine.layout(request) }
     }
+
+    var scannedPlacement: simd_float4x4? { scannedPlacements[wall.id] }
 
     var layout: WallLayout? { try? layoutResult.get() }
 

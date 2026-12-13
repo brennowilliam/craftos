@@ -29,12 +29,21 @@ struct RoomScanScreen: View {
                 phase = .finished
                 switch result {
                 case .success(let room):
-                    let walls = RoomPlanImport.walls(from: room)
-                    session.walls = walls
+                    let camera = ARHub.shared.session.currentFrame?.camera.transform.columns.3
+                    let viewer = camera.map { SIMD3<Float>($0.x, $0.y, $0.z) }
+                    let walls = RoomPlanImport.walls(from: room, viewer: viewer)
+                    session.walls = walls.map(\.spec)
+                    session.scannedPlacements = Dictionary(uniqueKeysWithValues: walls.map { ($0.spec.id, $0.placement) })
+                    DebugLog.write("scan: \(walls.count) walls, viewer \(viewer.map(DebugLog.text) ?? "unknown")")
+                    for w in walls {
+                        let p = w.placement.columns.3
+                        DebugLog.write("  \(w.spec.id) \(w.spec.width.value.formattedFeetInches()) x \(w.spec.height.value.formattedFeetInches()) at \(DebugLog.text(SIMD3(p.x, p.y, p.z)))")
+                    }
                     if walls.isEmpty { errorText = "No walls found. Try scanning again more slowly." }
                     else { path.append(.pickWall) }
                 case .failure(let error):
                     errorText = error.localizedDescription
+                    DebugLog.write("scan failed: \(error)")
                 }
             }
             .id(scanID)   // a new id starts a fresh capture
@@ -80,7 +89,7 @@ struct RoomCaptureRepresentable: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(onResult: onResult) }
 
     func makeUIView(context: Context) -> RoomCaptureView {
-        let view = RoomCaptureView(frame: .zero)
+        let view = RoomCaptureView(frame: .zero, arSession: ARHub.shared.makeFreshSession())
         view.delegate = context.coordinator
         view.captureSession.run(configuration: RoomCaptureSession.Configuration())
         context.coordinator.view = view
@@ -90,7 +99,8 @@ struct RoomCaptureRepresentable: UIViewRepresentable {
     func updateUIView(_ view: RoomCaptureView, context: Context) {
         if finishRequested && !context.coordinator.stopped {
             context.coordinator.stopped = true
-            view.captureSession.stop()
+            // Keep tracking, so the AR preview can put the trim where the scan found the wall.
+            view.captureSession.stop(pauseARSession: false)
         }
     }
 
@@ -116,6 +126,7 @@ struct RoomCaptureRepresentable: UIViewRepresentable {
         func captureView(shouldPresent roomDataForProcessing: CapturedRoomData, error: Error?) -> Bool { true }
 
         func captureView(didPresent processedResult: CapturedRoom, error: Error?) {
+            ARHub.shared.takeOver()
             if let error { onResult(.failure(error)) } else { onResult(.success(processedResult)) }
         }
     }
