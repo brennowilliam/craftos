@@ -70,7 +70,7 @@ final class CutListTests: XCTestCase {
             XCTAssertFalse(joints.isEmpty)
             for j in joints { XCTAssertTrue(battenCenters.contains { abs($0 - j.inches) < 1e-6 }, "joint at \(j.inches) not on a batten") }
         }
-        let railCuts = cl.items.filter { $0.role == .rail }
+        let railCuts = cl.items.filter { $0.roles.contains(.rail) }
         let railTotal = railCuts.reduce(0.0) { $0 + $1.length.inches * Double($1.quantity) }
         XCTAssertEqual(railTotal, 480, accuracy: 0.1)
         XCTAssertTrue(railCuts.allSatisfy { $0.length <= .feet(16) })

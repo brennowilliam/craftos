@@ -24,7 +24,7 @@ let package = Package(
         .target(name: "CraftRender", dependencies: ["CraftCore", "WallPanelEngine"]),
         // JSON tool interface for the future agent orchestrator.
         .target(name: "CraftTools", dependencies: ["CraftCore", "WallPanelEngine", "CutList", "CraftRender"]),
-        .executableTarget(name: "craft", dependencies: ["CraftTools"]),
+        .executableTarget(name: "craft", dependencies: ["CraftTools", "CutList"]),
 
         .testTarget(name: "CraftCoreTests", dependencies: ["CraftCore"]),
         .testTarget(name: "WallPanelEngineTests", dependencies: ["WallPanelEngine"]),

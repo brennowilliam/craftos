@@ -63,7 +63,7 @@ public struct CutItem: Hashable, Codable, Sendable {
     public var quantity: Int
     public var startCut: EndCut
     public var endCut: EndCut
-    public var role: PieceRole
+    public var roles: [PieceRole]
     public var pieceIds: [String]
     public var note: String?
 }
@@ -177,23 +177,24 @@ public enum CutListBuilder {
         }
 
         // 2. Group identical cuts and label them A, B, C… (longest first within each profile).
-        struct Key: Hashable { var profileId: String; var mm: Int; var start: EndCut; var end: EndCut; var role: PieceRole }
+        struct Key: Hashable { var profileId: String; var mm: Int; var start: EndCut; var end: EndCut }
         var groups: [Key: [Cut]] = [:]
         for c in cuts {
-            let k = Key(profileId: c.profileId, mm: Int((c.length.millimeters * 100).rounded()), start: c.startCut, end: c.endCut, role: c.role)
+            let k = Key(profileId: c.profileId, mm: Int((c.length.millimeters * 100).rounded()), start: c.startCut, end: c.endCut)
             groups[k, default: []].append(c)
         }
         let sortedKeys = groups.keys.sorted {
             if $0.profileId != $1.profileId { return $0.profileId < $1.profileId }
             if $0.mm != $1.mm { return $0.mm > $1.mm }
-            return $0.role.rawValue < $1.role.rawValue
+            return ($0.start.rawValue, $0.end.rawValue) < ($1.start.rawValue, $1.end.rawValue)
         }
         var items: [CutItem] = []
         for (i, k) in sortedKeys.enumerated() {
             let g = groups[k]!
             let len = g[0].length
             items.append(CutItem(label: label(i), profileId: k.profileId, length: len, lengthText: len.formattedInches(denominator: options.fraction),
-                                 quantity: g.count, startCut: k.start, endCut: k.end, role: k.role,
+                                 quantity: g.count, startCut: k.start, endCut: k.end,
+                                 roles: Array(Set(g.map(\.role))).sorted { $0.rawValue < $1.rawValue },
                                  pieceIds: g.map(\.pieceId).sorted(), note: g.compactMap(\.note).first))
         }
 

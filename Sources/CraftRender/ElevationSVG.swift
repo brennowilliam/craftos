@@ -13,7 +13,7 @@ public enum ElevationSVG {
         /// Output width in pixels; height follows the wall's aspect ratio.
         public var pixelWidth: Double
 
-        public init(wallColor: String = "#3E5A4C", trimColor: String = "#4A6A5A", showDimensions: Bool = true,
+        public init(wallColor: String = "#3E5A4C", trimColor: String = "#56786A", showDimensions: Bool = true,
                     showPieceLabels: Bool = false, pixelWidth: Double = 1200) {
             self.wallColor = wallColor; self.trimColor = trimColor; self.showDimensions = showDimensions
             self.showPieceLabels = showPieceLabels; self.pixelWidth = pixelWidth
@@ -68,17 +68,24 @@ public enum ElevationSVG {
             s.append(rect(o.rect, "fill=\"\(fill)\" stroke=\"#9A948A\" stroke-width=\"0.2\""))
         }
 
-        // Trim, with a soft shadow so it reads as raised.
+        // Trim, with a soft shadow so it reads as raised. Mitered pieces are drawn as trapezoids.
         for p in layout.pieces {
-            let stroke = flagged.contains(p.id) ? "#E0A020" : "#00000040"
-            s.append(rect(p.rect, "fill=\"\(style.trimColor)\" stroke=\"\(stroke)\" stroke-width=\"\(flagged.contains(p.id) ? 0.5 : 0.12)\" filter=\"url(#shadow)\""))
-            if p.startCut == .miter45 && p.orientation == .horizontal && p.groupId != nil {
-                // Miter lines at frame corners.
-                let w = p.faceWidth.inches
-                let top = p.role == .frameTop
-                let y0 = Y(top ? p.rect.maxY : p.rect.minY), y1 = Y(top ? p.rect.minY : p.rect.maxY)
-                s.append("<line x1=\"\(f(X(p.rect.minX)))\" y1=\"\(f(y0))\" x2=\"\(f(X(p.rect.minX) + w))\" y2=\"\(f(y1))\" stroke=\"#00000055\" stroke-width=\"0.12\"/>")
-                s.append("<line x1=\"\(f(X(p.rect.maxX)))\" y1=\"\(f(y0))\" x2=\"\(f(X(p.rect.maxX) - w))\" y2=\"\(f(y1))\" stroke=\"#00000055\" stroke-width=\"0.12\"/>")
+            let isFlagged = flagged.contains(p.id)
+            let attrs = "fill=\"\(style.trimColor)\" stroke=\"\(isFlagged ? "#E0A020" : "#00000040")\" stroke-width=\"\(isFlagged ? 0.5 : 0.12)\" filter=\"url(#shadow)\""
+            if p.startCut == .miter45 && p.endCut == .miter45 {
+                let r = p.rect, w = p.faceWidth
+                let pts: [(Length, Length)]
+                switch p.role {
+                case .frameBottom: pts = [(r.minX, r.minY), (r.maxX, r.minY), (r.maxX - w, r.maxY), (r.minX + w, r.maxY)]
+                case .frameTop: pts = [(r.minX, r.maxY), (r.maxX, r.maxY), (r.maxX - w, r.minY), (r.minX + w, r.minY)]
+                case .frameLeft: pts = [(r.minX, r.minY), (r.minX, r.maxY), (r.maxX, r.maxY - w), (r.maxX, r.minY + w)]
+                case .frameRight: pts = [(r.maxX, r.minY), (r.maxX, r.maxY), (r.minX, r.maxY - w), (r.minX, r.minY + w)]
+                default: pts = [(r.minX, r.minY), (r.maxX, r.minY), (r.maxX, r.maxY), (r.minX, r.maxY)]
+                }
+                let list = pts.map { "\(f(X($0.0))),\(f(Y($0.1)))" }.joined(separator: " ")
+                s.append("<polygon points=\"\(list)\" \(attrs)/>")
+            } else {
+                s.append(rect(p.rect, attrs))
             }
             if style.showPieceLabels {
                 s.append("<text x=\"\(f(X(p.rect.midX)))\" y=\"\(f(Y(p.rect.midY)))\" font-size=\"\(f(font * 0.6))\" fill=\"#fff\" text-anchor=\"middle\" dominant-baseline=\"middle\">\(esc(p.id))</text>")
