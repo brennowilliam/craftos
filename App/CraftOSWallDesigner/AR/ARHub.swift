@@ -55,6 +55,10 @@ final class ARHub: NSObject, ARSessionDelegate {
         onFrame(frame)
     }
 
+    func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
+        DebugLog.write("tracking changed: \(camera.trackingState)")
+    }
+
     /// Find the same room again after the app was in the background, so the scan still lines up.
     func sessionShouldAttemptRelocalization(_ session: ARSession) -> Bool { true }
     func sessionWasInterrupted(_ session: ARSession) { DebugLog.write("session interrupted") }

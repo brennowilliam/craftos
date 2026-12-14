@@ -13,7 +13,7 @@ struct CraftOSApp: App {
 }
 
 enum Route: Hashable {
-    case scan, manual, pickWall, design, verify, ar, cutList
+    case scan, manual, pickWall, design, verify, ar, cutList, arCheck
 }
 
 struct RootView: View {
@@ -32,6 +32,12 @@ struct RootView: View {
                     case .verify: VerifyView()
                     case .ar: ARWallPreviewScreen()
                     case .cutList: CutListView()
+                    case .arCheck:
+                        #if targetEnvironment(simulator)
+                        Text("AR needs a device.")
+                        #else
+                        ARCheckScreen()
+                        #endif
                     }
                 }
         }
@@ -77,6 +83,9 @@ struct HomeView: View {
                 } label: {
                     Label("Try a demo wall", systemImage: "sparkles")
                 }
+            }
+            Section("Trouble with AR?") {
+                Button { path.append(.arCheck) } label: { Label("Check AR on this phone", systemImage: "stethoscope") }
             }
             if !RoomScanScreen.isSupported {
                 Section {

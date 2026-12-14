@@ -570,6 +570,7 @@ struct ARViewContainer: UIViewRepresentable {
         hub.onFrame = { [weak controller] in controller?.update($0) }
         hub.takeOver()
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { config.frameSemantics.insert(.sceneDepth) }
+        DebugLog.write("session run: \(Int(config.videoFormat.imageResolution.width))x\(Int(config.videoFormat.imageResolution.height)) \(config.videoFormat.framesPerSecond)fps")
         hub.session.run(config)   // no reset options: a scanned room keeps its coordinates
         context.coordinator.keepsRunning = scanned != nil
         DebugLog.write("AR opened, scanned wall: \(scanned != nil)")
