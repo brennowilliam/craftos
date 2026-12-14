@@ -13,6 +13,7 @@ struct ARWallPreviewScreen: View {
     @Environment(DesignSession.self) private var session
     #if !targetEnvironment(simulator)
     @State private var controller = ARPreviewController()
+    @State private var asksWidth = false
     #endif
 
     var body: some View {
@@ -43,6 +44,13 @@ struct ARWallPreviewScreen: View {
                     }
                     .buttonStyle(.bordered)
                     .font(.caption)
+                }
+                if controller.isPlaced && !controller.placedFromScan {
+                    Text("\(session.wall.width.value.formattedFeetInches(denominator: 2)) wide × \(session.wall.height.value.formattedFeetInches(denominator: 2)) high")
+                        .font(.title3.bold().monospacedDigit())
+                        .padding(8).background(.thinMaterial, in: .rect(cornerRadius: 10))
+                    Button("Wrong size? Enter the real width") { asksWidth = true }
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                 }
                 if controller.step != .done {
                     Button { controller.addPoint(layout: session.layout) } label: {
@@ -87,10 +95,47 @@ struct ARWallPreviewScreen: View {
             .background(.thinMaterial, in: .capsule)
             .padding(.top, 8)
         }
+        .sheet(isPresented: $asksWidth) {
+            RealWidthEntry(current: session.wall.width.value) { width in
+                asksWidth = false
+                guard controller.correct(width: width) else { return }
+                if session.isMeasuringByTaps {
+                    session.setTappedWall(width: width, height: controller.correctedHeight, widthIsTaped: true)
+                } else {
+                    session.wall.width = Measured(width, source: .tape, status: .verified)
+                }
+            }
+            .presentationDetents([.medium])
+        }
         .navigationTitle("AR preview")
         .navigationBarTitleDisplayMode(.inline)
     }
     #endif
+}
+
+/// Asks for one real measurement to correct the AR placement.
+struct RealWidthEntry: View {
+    let current: Length
+    let onSave: (Length) -> Void
+    @State private var text = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Real wall width") { LengthField(title: "Width", text: $text) }
+                Section {
+                    Text("Measure between the same two edges you aimed at. The app measured \(current.formattedFeetInches(denominator: 2)). It uses your number to correct the position and the height too.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fix size") { if let v = try? Length(parsing: text) { onSave(v) } }
+                        .disabled((try? Length(parsing: text)) == nil)
+                }
+            }
+        }
+    }
 }
 
 #if !targetEnvironment(simulator)
@@ -125,6 +170,15 @@ final class ARPreviewController {
     @ObservationIgnored var onMeasured: ((Length, Length?) -> Void)?
     @ObservationIgnored private var leftTap: Tap?
     @ObservationIgnored private var plane: WallPlane?
+    /// Sight lines of the added points, kept so a real width can correct the placement later.
+    @ObservationIgnored private var leftRay: Ray3?
+    @ObservationIgnored private var rightRay: Ray3?
+    @ObservationIgnored private var floorRay: Ray3?
+    @ObservationIgnored private var ceilingRay: Ray3?
+    /// The same two edges according to ARKit's own raycast, to compare with LiDAR.
+    @ObservationIgnored private var raycastEdges: [SIMD3<Float>?] = []
+    @ObservationIgnored private var comparison = ""
+    @ObservationIgnored private(set) var correctedHeight: Length?
     @ObservationIgnored private var span: Float = 0
     /// False when LiDAR points did not clearly line up with the wall.
     @ObservationIgnored private var isConfident = true
@@ -144,6 +198,8 @@ final class ARPreviewController {
         markers.forEach { arView?.scene.removeAnchor($0) }
         markers = []
         anchor = nil; wallTransform = nil; leftTap = nil; plane = nil; span = 0; lastLayout = nil
+        raycastEdges = []; comparison = ""
+        leftRay = nil; rightRay = nil; floorRay = nil; ceilingRay = nil
         step = .left
         samples = []
         showSensing(true)
@@ -183,7 +239,7 @@ final class ARPreviewController {
         let points = frame.rawFeaturePoints?.points.count ?? 0
         let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? "PHONE HOT · " : ""
         let placed = placedFromScan ? "scan" : (isPlaced ? "taps" : "no")
-        let new = "\(hot)\(tracking) · walls \(vertical) floors \(planes.count - vertical) points \(points / 10 * 10)+ · placed: \(placed) · via: \(lastTap)"
+        let new = "\(hot)\(tracking) · walls \(vertical) floors \(planes.count - vertical) points \(points / 10 * 10)+ · placed: \(placed) · via: \(lastTap)\(comparison)"
         guard new != status else { return }
         status = new
         let c = frame.camera.transform.columns.3
@@ -295,6 +351,7 @@ final class ARPreviewController {
         let tap = Tap(world: world, ray: ray, cloud: frame?.depthCloud() ?? [])
         DebugLog.write("\(step) point \(DebugLog.text(world)) via \(lastTap), camera \(DebugLog.text(ray.origin)), depth points \(tap.cloud.count)")
         if let frame { logHealth(frame) }
+        compareWithRaycast(world, from: ray.origin)
         capture("\(step)", tap: aimPoint)
         samples = []
         if let left = leftTap {
@@ -305,6 +362,23 @@ final class ARPreviewController {
             step = .right
             instruction = "Now put the crosshair on the wall's right edge and tap Add point. Check the live width."
         }
+    }
+
+    /// Logs ARKit's estimate next to the reading in use. It is not preferred automatically: with
+    /// few tracked points the estimate is often missing or rougher than LiDAR.
+    private func compareWithRaycast(_ used: SIMD3<Float>, from camera: SIMD3<Float>) {
+        let estimate = arView?.raycast(from: aimPoint, allowing: .estimatedPlane, alignment: .any).first.map {
+            SIMD3<Float>($0.worldTransform.columns.3.x, $0.worldTransform.columns.3.y, $0.worldTransform.columns.3.z)
+        }
+        raycastEdges.append(estimate)
+        DebugLog.write(String(format: "distance: used %.2f, raycast %@", simd_distance(camera, used),
+                              estimate.map { String(format: "%.2f", simd_distance(camera, $0)) } ?? "none"))
+        guard raycastEdges.count == 2, let left = leftTap?.world else { return }
+        let lidar = simd_length(SIMD2(used.x - left.x, used.z - left.z))
+        var other = "none"
+        if let a = raycastEdges[0], let b = raycastEdges[1] { other = Self.text(simd_length(SIMD2(b.x - a.x, b.z - a.z))) }
+        comparison = " · width lidar \(Self.text(lidar)) raycast \(other)"
+        DebugLog.write("compare\(comparison)")
     }
 
     /// Nobody holds the phone higher than this above the floor, so a lower point is a bad reading.
@@ -435,6 +509,8 @@ final class ARPreviewController {
         let start = along > 0 ? a : b
         isConfident = fitted != nil
         plane = wall
+        leftRay = along > 0 ? left.ray : right.ray
+        rightRay = along > 0 ? right.ray : left.ray
         span = abs(along)
         measuredWidth = .meters(Double(span))
         lowestTapY = min(a.y, b.y)
@@ -446,6 +522,7 @@ final class ARPreviewController {
         t.columns.2 = SIMD4(wall.normal, 0)
         t.columns.3 = SIMD4(start.x, floor ?? lowestTapY, start.z, 1)
         wallTransform = t
+        DebugLog.write("fit: \(WallPlane.lastFitNote)")
         let turned = WallPlane.through(left.world, right.world).map { abs(simd_dot($0.normal, wall.normal)) } ?? 1
         DebugLog.write(String(format: "wall: width %.2f, fitted %@, support %.0f%%, turned %.0f deg from taps, floor %@",
                               span, fitted == nil ? "no" : "yes", (fitted?.support ?? 0) * 100,
@@ -479,6 +556,7 @@ final class ARPreviewController {
         }
         capture("floor", tap: point)
         DebugLog.write(String(format: "floor tap y %.2f, %.2f below the edge taps", p.y, lowestTapY - p.y))
+        floorRay = ray
         t.columns.3.y = p.y
         wallTransform = t
         anchor?.transform = Transform(matrix: t)
@@ -497,8 +575,35 @@ final class ARPreviewController {
             instruction = "That doesn't look like the ceiling. Aim where this wall meets the ceiling."
             return
         }
+        ceilingRay = ray(at: point)
         capture("ceiling", tap: point)
         finish(height: p.y - t.columns.3.y, layout: layout)
+    }
+
+    /// Moves the placed wall to the distance where the added edges are `width` apart. False if it
+    /// can't fit. `correctedHeight` is set when a ceiling point was added.
+    func correct(width: Length) -> Bool {
+        let target = Float(width.meters)
+        guard let plane, var t = wallTransform, let leftRay, let rightRay,
+              let fixed = plane.moved(soThat: leftRay, and: rightRay, span: target), let start = fixed.hit(leftRay) else {
+            instruction = "That width doesn't fit the points you added. Reset and measure again."
+            DebugLog.write("could not correct width \(span) to \(target)")
+            return false
+        }
+        let floor = floorRay.flatMap { fixed.hit($0)?.y } ?? t.columns.3.y
+        let height = ceilingRay.flatMap { fixed.hit($0)?.y }.map { $0 - floor }
+        DebugLog.write(String(format: "corrected width %.2f to %.2f, floor %.2f to %.2f, height %.2f", span, target, t.columns.3.y, floor, height ?? -1))
+        t.columns.3 = SIMD4(start.x, floor, start.z, 1)
+        self.plane = fixed
+        wallTransform = t
+        anchor?.transform = Transform(matrix: t)
+        span = target
+        measuredWidth = width
+        markers.forEach { arView?.scene.removeAnchor($0) }
+        markers = []
+        instruction = "Corrected to your width. The blue outline should match the wall now."
+        correctedHeight = height.map { .meters(Double($0)) }
+        return true
     }
 
     func finish(height: Float?, layout: WallLayout?) {
@@ -512,6 +617,10 @@ final class ARPreviewController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.generation == current else { return }
             self.capture("result")
+        }
+        // A wall with a known width corrects its own placement, unless the points clearly don't match it.
+        if onMeasured == nil, let known = layout?.wall.width, (0.6...1.7).contains(Float(known.meters) / span) {
+            _ = correct(width: known)
         }
         render(layout, force: true)
         // Updates the design, which renders again at the real size.

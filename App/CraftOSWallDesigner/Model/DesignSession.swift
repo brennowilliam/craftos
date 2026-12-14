@@ -96,8 +96,8 @@ final class DesignSession {
     }
 
     /// Takes the size measured in AR and picks a column count that suits it.
-    func setTappedWall(width: Length, height: Length?) {
-        wall.width = Measured(width, source: .arTap)
+    func setTappedWall(width: Length, height: Length?, widthIsTaped: Bool = false) {
+        wall.width = widthIsTaped ? Measured(width, source: .tape, status: .verified) : Measured(width, source: .arTap)
         if let height { wall.height = Measured(height, source: .arTap) }
         boardAndBatten.columns = max(1, BoardAndBatten.columns(
             forTargetSpacing: .inches(16), regionWidth: width,

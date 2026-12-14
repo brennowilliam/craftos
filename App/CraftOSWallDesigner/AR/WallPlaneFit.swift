@@ -6,6 +6,26 @@ struct Ray3 {
     var direction: SIMD3<Float>
 }
 
+/// Turns a depth-map pixel into a world point. `intrinsics` belong to the full camera image, so they
+/// are scaled to the much smaller depth map. Camera space is x right, y up, z towards the viewer,
+/// for the sensor's native landscape image.
+struct DepthCamera {
+    var fx, fy, cx, cy: Float
+    var transform: simd_float4x4
+
+    init(intrinsics k: simd_float3x3, imageWidth: Float, depthWidth: Float, transform: simd_float4x4) {
+        let scale = depthWidth / imageWidth
+        fx = k.columns.0.x * scale; fy = k.columns.1.y * scale
+        cx = k.columns.2.x * scale; cy = k.columns.2.y * scale
+        self.transform = transform
+    }
+
+    func world(column u: Int, row v: Int, depth d: Float) -> SIMD3<Float> {
+        let p = transform * SIMD4<Float>((Float(u) - cx) / fx * d, -(Float(v) - cy) / fy * d, -d, 1)
+        return SIMD3(p.x, p.y, p.z)
+    }
+}
+
 /// An upright wall surface: a point on it and its horizontal normal.
 struct WallPlane {
     var point: SIMD3<Float>
@@ -21,6 +41,23 @@ struct WallPlane {
 
     func distance(to p: SIMD3<Float>) -> Float { abs(simd_dot(p - point, normal)) }
 
+    /// Moves the wall nearer or farther until two sight lines land `width` apart on it. Aim is
+    /// accurate even when distance readings are not, so one real width fixes the whole placement.
+    func moved(soThat left: Ray3, and right: Ray3, span width: Float) -> WallPlane? {
+        func shifted(_ d: Float) -> WallPlane { WallPlane(point: point - normal * d, normal: normal) }
+        func span(_ p: WallPlane) -> Float? {
+            guard let a = p.hit(left, maxDistance: 30), let b = p.hit(right, maxDistance: 30) else { return nil }
+            return simd_distance(SIMD2(a.x, a.z), SIMD2(b.x, b.z))
+        }
+        // Each hit moves in a straight line as the wall moves, so the span grows linearly.
+        guard let s0 = span(self), let s1 = span(shifted(0.5)) else { return nil }
+        let perMeter = (s1 - s0) / 0.5
+        guard perMeter > 0.02 else { return nil }
+        let out = shifted((width - s0) / perMeter)
+        guard let check = span(out), abs(check - width) < 0.02, out.hit(left) != nil, out.hit(right) != nil else { return nil }
+        return out
+    }
+
     /// The upright plane through two points on the wall.
     static func through(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> WallPlane? {
         let along = SIMD3<Float>(b.x - a.x, 0, b.z - a.z)
@@ -31,6 +68,9 @@ struct WallPlane {
     /// Best upright plane through the measured points between the two taps. Points from the rest of
     /// the room are ignored, or they outvote a narrow wall. Returns nil unless the points between
     /// the taps mostly agree on one surface; the taps alone are the better guess then.
+    /// Why the last fit succeeded or failed, for the log.
+    private(set) static var lastFitNote = ""
+
     static func fit(_ cloud: [SIMD3<Float>], left: SIMD3<Float>, right: SIMD3<Float>) -> (plane: WallPlane, support: Float)? {
         guard let rough = through(left, right) else { return nil }
         var along = right - left
@@ -43,6 +83,7 @@ struct WallPlane {
         }
         let stride = max(1, between.count / 700)
         let points = Swift.stride(from: 0, to: between.count, by: stride).map { between[$0] }
+        lastFitNote = "\(between.count) of \(cloud.count) points between the edges"
         guard points.count >= 40 else { return nil }
 
         var random = SystemRandomNumberGenerator()
@@ -54,6 +95,7 @@ struct WallPlane {
             let count = points.reduce(0) { $0 + (p.distance(to: $1) < 0.04 ? 1 : 0) }
             if count > best?.count ?? 0 { best = (p, count) }
         }
+        lastFitNote += ", best plane holds \(best?.count ?? 0) of \(points.count)"
         guard let best, best.count * 5 >= points.count * 2 else { return nil }
 
         // Least squares through the supporting points, seen from above.
@@ -94,10 +136,8 @@ extension ARFrame {
               let confidenceBase = CVPixelBufferGetBaseAddress(confidence) else { return [] }
         let width = CVPixelBufferGetWidth(map), height = CVPixelBufferGetHeight(map)
         let depthRow = CVPixelBufferGetBytesPerRow(map), confidenceRow = CVPixelBufferGetBytesPerRow(confidence)
-        let scale = Float(width) / Float(camera.imageResolution.width)
-        let k = camera.intrinsics
-        let fx = k.columns.0.x * scale, fy = k.columns.1.y * scale
-        let cx = k.columns.2.x * scale, cy = k.columns.2.y * scale
+        let lens = DepthCamera(intrinsics: camera.intrinsics, imageWidth: Float(camera.imageResolution.width),
+                               depthWidth: Float(width), transform: camera.transform)
         var out: [SIMD3<Float>] = []
         for v in Swift.stride(from: 0, to: height, by: step) {
             let depths = depthBase.advanced(by: v * depthRow).assumingMemoryBound(to: Float32.self)
@@ -105,8 +145,7 @@ extension ARFrame {
             for u in Swift.stride(from: 0, to: width, by: step) {
                 let d = depths[u]
                 guard levels[u] >= 1, d.isFinite, d > 0.2, d < 5 else { continue }
-                let p = camera.transform * SIMD4<Float>((Float(u) - cx) / fx * d, -(Float(v) - cy) / fy * d, -d, 1)
-                out.append(SIMD3(p.x, p.y, p.z))
+                out.append(lens.world(column: u, row: v, depth: d))
             }
         }
         return out
