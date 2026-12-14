@@ -72,6 +72,14 @@ struct ARWallPreviewScreen: View {
             .padding(.horizontal, 8)
             .padding(.bottom, 24)
         }
+        .overlay(alignment: .top) {
+            Toggle(isOn: $controller.savesPhotos) {
+                Label(controller.savesPhotos ? "Saving debug photos of this room" : "Save debug photos", systemImage: "camera")
+            }
+            .toggleStyle(.button).font(.caption).tint(.red)
+            .background(.thinMaterial, in: .capsule)
+            .padding(.top, 8)
+        }
         .navigationTitle("AR preview")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -94,6 +102,10 @@ final class ARPreviewController {
     var status = "starting…"
     var isMapping = false
     var outletMode = false
+    /// Off until the user asks for it: the photos show their home.
+    var savesPhotos = false {
+        didSet { if savesPhotos && !oldValue { DebugCapture.startRecording() } }
+    }
     /// Distance between the left and right edge taps.
     var measuredWidth: Length?
 
@@ -104,6 +116,8 @@ final class ARPreviewController {
     @ObservationIgnored private var leftTap: Tap?
     @ObservationIgnored private var plane: WallPlane?
     @ObservationIgnored private var span: Float = 0
+    /// False when LiDAR points did not clearly line up with the wall.
+    @ObservationIgnored private var isConfident = true
     @ObservationIgnored private var markers: [AnchorEntity] = []
     @ObservationIgnored private var anchor: AnchorEntity?
     @ObservationIgnored private var wallTransform: simd_float4x4?
@@ -185,6 +199,13 @@ final class ARPreviewController {
         arView?.ray(through: point).map { Ray3(origin: $0.origin, direction: $0.direction) }
     }
 
+    private func capture(_ name: String, tap: CGPoint? = nil) {
+        guard savesPhotos, let arView else { return }
+        var info: [String: Any] = ["step": name, "width": Double(span)]
+        if let tap { info["tap"] = [Double(tap.x), Double(tap.y)] }
+        DebugCapture.save(name, view: arView, wall: wallTransform, info: info)
+    }
+
     /// Depth can be missing for a moment, so retry for about a second before giving up.
     private func placeEdge(at point: CGPoint, layout: WallLayout?, attemptsLeft: Int, generation: Int) {
         guard generation == self.generation else { return }
@@ -205,6 +226,9 @@ final class ARPreviewController {
         let tap = Tap(world: world, ray: ray, cloud: frame?.depthCloud() ?? [])
         DebugLog.write("\(step) tap \(DebugLog.text(world)) via \(lastTap), camera \(DebugLog.text(ray.origin)), depth points \(tap.cloud.count)")
         if let frame { logHealth(frame) }
+        // Both come from the same depth map, so a large gap would mean the points are placed wrongly.
+        if let gap = tap.cloud.map({ simd_distance($0, world) }).min() { DebugLog.write(String(format: "nearest depth point to tap: %.2f", gap)) }
+        capture("\(step)", tap: point)
         if let left = leftTap {
             placeWall(left: left, right: tap, layout: layout)
         } else {
@@ -341,6 +365,7 @@ final class ARPreviewController {
             return
         }
         let start = along > 0 ? a : b
+        isConfident = (fitted?.support ?? 0) >= 0.3
         plane = wall
         span = abs(along)
         measuredWidth = .meters(Double(span))
@@ -379,6 +404,7 @@ final class ARPreviewController {
             instruction = "Tap lower, right where the wall meets the floor."
             return
         }
+        capture("floor", tap: point)
         DebugLog.write(String(format: "floor tap y %.2f, %.2f below the edge taps", p.y, lowestTapY - p.y))
         t.columns.3.y = p.y
         wallTransform = t
@@ -398,6 +424,7 @@ final class ARPreviewController {
             instruction = "That doesn't look like the ceiling. Tap where this wall meets the ceiling."
             return
         }
+        capture("ceiling", tap: point)
         finish(height: p.y - t.columns.3.y, layout: layout)
     }
 
@@ -405,7 +432,13 @@ final class ARPreviewController {
         DebugLog.write("placed by taps: width \(span) height \(height.map { "\($0)" } ?? "kept")")
         step = .done
         isPlaced = true
-        instruction = Self.placedInstruction
+        instruction = isConfident ? Self.placedInstruction
+            : "The phone couldn't see this wall clearly, so its size and position may be wrong. Clean the lenses, take the case off, then Reset and tap again."
+        let current = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.generation == current else { return }
+            self.capture("result")
+        }
         render(layout, force: true)
         // Updates the design, which renders again at the real size.
         onMeasured?(.meters(Double(span)), height.map { .meters(Double($0)) })
