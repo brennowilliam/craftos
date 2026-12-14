@@ -40,7 +40,7 @@ struct RoomScanScreen: View {
                         let p = w.placement.columns.3
                         DebugLog.write("  \(w.spec.id) \(w.spec.width.value.formattedFeetInches()) x \(w.spec.height.value.formattedFeetInches()) at \(DebugLog.text(SIMD3(p.x, p.y, p.z)))")
                     }
-                    if walls.isEmpty { errorText = "No walls found. Scan again, or measure one wall by tapping its corners." }
+                    if walls.isEmpty { errorText = "No walls found. Scan again, or measure just one wall." }
                     else { path.append(.pickWall) }
                 case .failure(let error):
                     errorText = error.localizedDescription
@@ -63,7 +63,7 @@ struct RoomScanScreen: View {
                         .padding(8).background(.thinMaterial, in: .rect(cornerRadius: 8))
                 }
                 if wallsFound == 0 && phase != .processing {
-                    Button("Tap one wall instead") {
+                    Button("Measure one wall instead") {
                         DebugLog.write("switched from scan to tapping")
                         session.startTappedWall()
                         path = [.design, .ar]

@@ -64,7 +64,7 @@ struct HomeView: View {
                     session.startTappedWall()
                     path += [.design, .ar]
                 } label: {
-                    Label("Measure one wall (tap its corners)", systemImage: "hand.tap")
+                    Label("Measure one wall", systemImage: "hand.tap")
                 }
                 Button {
                     path.append(.scan)

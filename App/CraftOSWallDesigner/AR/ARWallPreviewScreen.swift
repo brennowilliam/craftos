@@ -1,13 +1,14 @@
 import SwiftUI
 import ARKit
+import Combine
 import RealityKit
 import CraftCore
 import WallPanelEngine
 
 /// Shows the layout on the real wall. A scanned wall appears by itself, because the preview keeps
-/// using the scan's AR session. For other walls, or to place it again, the user taps the wall's
-/// left edge, right edge, floor line and, when measuring a new wall, ceiling line. The wall surface
-/// is fitted to LiDAR depth and every tap is projected onto it.
+/// using the scan's AR session. For other walls, or to place it again, the user aims a fixed
+/// crosshair, as in Apple's Measure app, and adds the left edge, right edge, floor line and, when
+/// measuring a new wall, ceiling line. The live reading shows what will be added.
 struct ARWallPreviewScreen: View {
     @Environment(DesignSession.self) private var session
     #if !targetEnvironment(simulator)
@@ -33,7 +34,7 @@ struct ARWallPreviewScreen: View {
             .ignoresSafeArea()
 
             VStack(spacing: 10) {
-                Text(controller.isMapping ? "Mapping the wall…" : controller.instruction)
+                Text(controller.instruction)
                     .font(.callout).multilineTextAlignment(.center)
                     .padding(10).background(.thinMaterial, in: .rect(cornerRadius: 10))
                 if let w = controller.measuredWidth, !session.isMeasuringByTaps {
@@ -43,6 +44,12 @@ struct ARWallPreviewScreen: View {
                     .buttonStyle(.bordered)
                     .font(.caption)
                 }
+                if controller.step != .done {
+                    Button { controller.addPoint(layout: session.layout) } label: {
+                        Label("Add point", systemImage: "plus.circle.fill").font(.title3.bold()).padding(.horizontal, 20).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                }
                 if controller.step == .ceiling {
                     Button("Skip: keep \(session.wall.height.value.formattedFeetInches(denominator: 2)) high") {
                         controller.finish(height: nil, layout: session.layout)
@@ -51,17 +58,17 @@ struct ARWallPreviewScreen: View {
                 }
                 HStack {
                     if controller.placedFromScan {
-                        Button("Re-place by tapping") { controller.reset() }
+                        Button("Measure it again") { controller.reset() }
                     } else {
                         Button("Reset") { controller.reset() }
                         if let scanned = session.scannedPlacement {
                             Button("Use scan") { controller.placeFromScan(scanned, layout: session.layout) }
                         }
                     }
-                    Toggle("Tap outlets", isOn: $controller.outletMode).toggleStyle(.button)
-                        .disabled(!controller.isPlaced)
-                    Button("Detect") { controller.detectOutlets() }
-                        .disabled(!controller.isPlaced)
+                    if controller.isPlaced {
+                        Toggle("Tap outlets", isOn: $controller.outletMode).toggleStyle(.button)
+                        Button("Detect") { controller.detectOutlets() }
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .font(.footnote)
@@ -92,7 +99,7 @@ struct ARWallPreviewScreen: View {
 final class ARPreviewController {
     enum Step { case left, right, floor, ceiling, done }
 
-    static let firstInstruction = "Stand back so you can see the wall. Tap its left edge, about knee height."
+    static let firstInstruction = "Put the crosshair on the wall's left edge, then tap Add point."
 
     var instruction = ARPreviewController.firstInstruction
     var step: Step = .left
@@ -100,7 +107,6 @@ final class ARPreviewController {
     var placedFromScan = false
     /// What AR sees right now, shown on screen so a screenshot explains a failure.
     var status = "starting…"
-    var isMapping = false
     var outletMode = false
     /// Off until the user asks for it: the photos show their home.
     var savesPhotos = false {
@@ -110,6 +116,10 @@ final class ARPreviewController {
     var measuredWidth: Length?
 
     @ObservationIgnored weak var arView: ARView?
+    /// Drawn with UIKit and updated directly, so live readings never re-render the SwiftUI screen.
+    @ObservationIgnored weak var crosshair: CrosshairView?
+    @ObservationIgnored private var samples: [SIMD3<Float>] = []
+    @ObservationIgnored private var lastAim = Date.distantPast
     @ObservationIgnored var onObstruction: ((Obstruction) -> Void)?
     /// Set when the taps measure the wall (width, height), instead of placing a wall of known size.
     @ObservationIgnored var onMeasured: ((Length, Length?) -> Void)?
@@ -125,7 +135,7 @@ final class ARPreviewController {
     @ObservationIgnored private var lastTap = "none"
     @ObservationIgnored private var lastLayout: WallLayout?
     @ObservationIgnored private var obstructionCounter = 0
-    /// Changes on reset so a pending retry from before it is dropped.
+    /// Changes on reset so delayed work from before it is dropped.
     @ObservationIgnored private var generation = 0
 
     func reset() {
@@ -135,7 +145,9 @@ final class ARPreviewController {
         markers = []
         anchor = nil; wallTransform = nil; leftTap = nil; plane = nil; span = 0; lastLayout = nil
         step = .left
-        isPlaced = false; placedFromScan = false; isMapping = false; outletMode = false; measuredWidth = nil
+        samples = []
+        showSensing(true)
+        isPlaced = false; placedFromScan = false; outletMode = false; measuredWidth = nil
         instruction = Self.firstInstruction
     }
 
@@ -144,6 +156,7 @@ final class ARPreviewController {
         reset()
         wallTransform = t
         step = .done
+        showSensing(false)
         let a = AnchorEntity(world: t)
         arView?.scene.addAnchor(a)
         anchor = a
@@ -167,9 +180,10 @@ final class ARPreviewController {
         }
         let planes = frame.anchors.compactMap { $0 as? ARPlaneAnchor }
         let vertical = planes.filter { $0.alignment == .vertical }.count
-        let mesh = frame.anchors.filter { $0 is ARMeshAnchor }.count
+        let points = frame.rawFeaturePoints?.points.count ?? 0
+        let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? "PHONE HOT · " : ""
         let placed = placedFromScan ? "scan" : (isPlaced ? "taps" : "no")
-        let new = "\(tracking) · walls \(vertical) floors \(planes.count - vertical) mesh \(mesh) · placed: \(placed) · tap: \(lastTap)"
+        let new = "\(hot)\(tracking) · walls \(vertical) floors \(planes.count - vertical) points \(points / 10 * 10)+ · placed: \(placed) · via: \(lastTap)"
         guard new != status else { return }
         status = new
         let c = frame.camera.transform.columns.3
@@ -177,14 +191,69 @@ final class ARPreviewController {
     }
 
     func handleTap(at point: CGPoint, layout: WallLayout?) {
-        guard !isMapping else { return }
+        if step == .done, outletMode { markOutlet(at: point, layout: layout) }
+    }
+
+    /// Shows the points and planes AR has found while measuring, so a lost wall is visible.
+    private func showSensing(_ on: Bool) {
+        arView?.debugOptions = on ? [.showFeaturePoints, .showAnchorGeometry] : []
+        crosshair?.isHidden = !on
+    }
+
+    private var aimPoint: CGPoint {
+        guard let b = arView?.bounds else { return .zero }
+        return CGPoint(x: b.midX, y: b.midY)
+    }
+
+    private static func text(_ meters: Float) -> String { Length.meters(Double(meters)).formattedFeetInches(denominator: 2) }
+
+    /// Runs with the display to keep the crosshair reading live.
+    func aim() {
+        guard step != .done, let crosshair, Date().timeIntervalSince(lastAim) > 0.1 else { return }
+        lastAim = Date()
         switch step {
         case .left, .right:
-            isMapping = true
-            placeEdge(at: point, layout: layout, attemptsLeft: 5, generation: generation)
-        case .floor: setFloor(at: point, layout: layout)
-        case .ceiling: setCeiling(at: point, layout: layout)
-        case .done: if outletMode { markOutlet(at: point, layout: layout) }
+            guard let p = surfacePoint(at: aimPoint), let ray = ray(at: aimPoint) else {
+                samples = []
+                crosshair.show("No reading here", good: false)
+                return
+            }
+            samples = Array((samples + [p]).suffix(6))
+            let away = "\(Self.text(simd_distance(ray.origin, p))) away"
+            if let left = leftTap?.world {
+                let width = simd_length(SIMD2(p.x - left.x, p.z - left.z))
+                crosshair.show("Width \(Self.text(width)) · \(away)", good: isSteady)
+            } else {
+                crosshair.show(away, good: isSteady)
+            }
+        case .floor:
+            if let ray = ray(at: aimPoint), let p = plane?.hit(ray) {
+                crosshair.show("Floor \(Self.text(ray.origin.y - p.y)) below phone", good: true)
+            } else { crosshair.show("Aim at the wall", good: false) }
+        case .ceiling:
+            if let ray = ray(at: aimPoint), let p = plane?.hit(ray), let t = wallTransform {
+                crosshair.show("Height \(Self.text(p.y - t.columns.3.y))", good: true)
+            } else { crosshair.show("Aim at the wall", good: false) }
+        case .done: break
+        }
+    }
+
+    private var averageAim: SIMD3<Float>? {
+        samples.isEmpty ? nil : samples.reduce(.zero, +) / Float(samples.count)
+    }
+
+    /// Several readings in a row that agree.
+    private var isSteady: Bool {
+        guard samples.count >= 4, let mean = averageAim else { return false }
+        return samples.allSatisfy { simd_distance($0, mean) < 0.05 }
+    }
+
+    func addPoint(layout: WallLayout?) {
+        switch step {
+        case .left, .right: addEdge(layout: layout)
+        case .floor: setFloor(at: aimPoint, layout: layout)
+        case .ceiling: setCeiling(at: aimPoint, layout: layout)
+        case .done: break
         }
     }
 
@@ -206,38 +275,40 @@ final class ARPreviewController {
         DebugCapture.save(name, view: arView, wall: wallTransform, info: info)
     }
 
-    /// Depth can be missing for a moment, so retry for about a second before giving up.
-    private func placeEdge(at point: CGPoint, layout: WallLayout?, attemptsLeft: Int, generation: Int) {
-        guard generation == self.generation else { return }
-        guard let world = surfacePoint(at: point), let ray = ray(at: point) else {
-            if attemptsLeft > 1 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    self?.placeEdge(at: point, layout: layout, attemptsLeft: attemptsLeft - 1, generation: generation)
-                }
-            } else {
-                isMapping = false
-                instruction = trackingHint()
-                DebugLog.write("tap missed: \(instruction)")
-            }
+    private func addEdge(layout: WallLayout?) {
+        guard let world = averageAim, let ray = ray(at: aimPoint) else {
+            instruction = trackingHint()
+            DebugLog.write("no reading: \(instruction)")
             return
         }
-        isMapping = false
+        guard isSteady else {
+            instruction = "The reading is jumping. Hold still until the crosshair turns green, then tap Add point."
+            DebugLog.write("unsteady reading via \(lastTap)")
+            return
+        }
+        guard ray.origin.y - world.y < Self.maxPhoneHeight else {
+            instruction = "That reading is below any possible floor, so it's wrong. Move a little closer and try again."
+            DebugLog.write("rejected \(DebugLog.text(world)) via \(lastTap): \(ray.origin.y - world.y) below phone")
+            return
+        }
         let frame = arView?.session.currentFrame
         let tap = Tap(world: world, ray: ray, cloud: frame?.depthCloud() ?? [])
-        DebugLog.write("\(step) tap \(DebugLog.text(world)) via \(lastTap), camera \(DebugLog.text(ray.origin)), depth points \(tap.cloud.count)")
+        DebugLog.write("\(step) point \(DebugLog.text(world)) via \(lastTap), camera \(DebugLog.text(ray.origin)), depth points \(tap.cloud.count)")
         if let frame { logHealth(frame) }
-        // Both come from the same depth map, so a large gap would mean the points are placed wrongly.
-        if let gap = tap.cloud.map({ simd_distance($0, world) }).min() { DebugLog.write(String(format: "nearest depth point to tap: %.2f", gap)) }
-        capture("\(step)", tap: point)
+        capture("\(step)", tap: aimPoint)
+        samples = []
         if let left = leftTap {
             placeWall(left: left, right: tap, layout: layout)
         } else {
             leftTap = tap
             addMarker(at: world)
             step = .right
-            instruction = "Now tap the wall's right edge, about knee height."
+            instruction = "Now put the crosshair on the wall's right edge and tap Add point. Check the live width."
         }
     }
+
+    /// Nobody holds the phone higher than this above the floor, so a lower point is a bad reading.
+    private static let maxPhoneHeight: Float = 2.1
 
     private func trackingHint() -> String {
         guard let camera = arView?.session.currentFrame?.camera else {
@@ -245,21 +316,23 @@ final class ARPreviewController {
         }
         switch camera.trackingState {
         case .notAvailable, .limited(.initializing):
-            return "AR is still starting. Move the phone slowly side to side, then tap again."
+            return "AR is still starting. Move the phone slowly side to side, then try again."
         case .limited(.relocalizing):
-            return "Finding the room again. Point at where you started, then tap again."
+            return "Finding the room again. Point at where you started, then try again."
         case .limited(.insufficientFeatures):
-            return "Too dark or too plain to track. Add light, or include furniture or the floor in view, then tap again."
+            return "Too dark or too plain to track. Add light, or include furniture or the floor in view, then try again."
         case .limited(.excessiveMotion):
-            return "Moving too fast. Hold steadier, then tap again."
+            return "Moving too fast. Hold steadier, then try again."
         default:
-            return "Couldn't measure that spot. Step a little closer and tap again."
+            return "No reliable reading there. Aim slightly inside the wall edge, or step closer."
         }
     }
 
     /// LiDAR distance straight from the current frame. Needs no detected wall or finished mesh.
     private func depthPoint(at point: CGPoint, ray: (origin: SIMD3<Float>, direction: SIMD3<Float>)) -> SIMD3<Float>? {
-        guard let arView, let frame = arView.session.currentFrame, let map = frame.sceneDepth?.depthMap else { return nil }
+        guard let arView, let frame = arView.session.currentFrame, let scene = frame.sceneDepth,
+              let confidence = scene.confidenceMap else { return nil }
+        let map = scene.depthMap
         switch frame.camera.trackingState {
         case .notAvailable, .limited(.initializing), .limited(.relocalizing): return nil   // no stable position yet
         default: break
@@ -274,6 +347,12 @@ final class ARPreviewController {
         guard let base = CVPixelBufferGetBaseAddress(map) else { return nil }
         let column = Int(image.x * CGFloat(CVPixelBufferGetWidth(map))), row = Int(image.y * CGFloat(CVPixelBufferGetHeight(map)))
         let depth = base.advanced(by: row * CVPixelBufferGetBytesPerRow(map)).assumingMemoryBound(to: Float32.self)[column]
+        // Low-confidence depth can be off by feet, so treat it as no reading.
+        CVPixelBufferLockBaseAddress(confidence, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(confidence, .readOnly) }
+        guard let levels = CVPixelBufferGetBaseAddress(confidence),
+              levels.advanced(by: row * CVPixelBufferGetBytesPerRow(confidence)).assumingMemoryBound(to: UInt8.self)[column] >= 1
+        else { return nil }
         let back = frame.camera.transform.columns.2
         let direction = simd_normalize(ray.direction)
         let ahead = simd_dot(direction, -SIMD3<Float>(back.x, back.y, back.z))
@@ -281,34 +360,23 @@ final class ARPreviewController {
         return ray.origin + direction * (depth / ahead)   // the map stores distance along the camera axis
     }
 
-    /// Finds the real surface under a screen point: a detected wall, the LiDAR mesh, then estimates.
+    /// Finds the real surface under a screen point: a detected plane, LiDAR depth, then an estimate.
     private func surfacePoint(at point: CGPoint) -> SIMD3<Float>? {
         guard let arView, let ray = arView.ray(through: point) else { lastTap = "no ray"; return nil }
         func position(_ hit: ARRaycastResult) -> SIMD3<Float> {
             SIMD3(hit.worldTransform.columns.3.x, hit.worldTransform.columns.3.y, hit.worldTransform.columns.3.z)
         }
-        let wall = arView.raycast(from: point, allowing: .existingPlaneGeometry, alignment: .vertical).first.map(position)
-        let mesh = meshHit(from: ray.origin, direction: ray.direction, length: 10)
-        if let wall, let mesh {
-            // A mesh hit well in front means the detected plane is a wall further back.
-            let useMesh = simd_distance(ray.origin, mesh) < simd_distance(ray.origin, wall) - 0.25
-            lastTap = useMesh ? "mesh" : "wall"
-            return useMesh ? mesh : wall
+        let depth = depthPoint(at: point, ray: ray)
+        if let wall = arView.raycast(from: point, allowing: .existingPlaneGeometry, alignment: .any).first.map(position) {
+            // Depth well in front means the plane belongs to something further back.
+            if let depth, simd_distance(ray.origin, depth) < simd_distance(ray.origin, wall) - 0.25 { lastTap = "depth"; return depth }
+            lastTap = "plane"
+            return wall
         }
-        if let hit = wall ?? mesh { lastTap = wall == nil ? "mesh" : "wall"; return hit }
-        if let p = depthPoint(at: point, ray: ray) { lastTap = "depth"; return p }
+        if let depth { lastTap = "depth"; return depth }
         if let hit = arView.raycast(from: point, allowing: .estimatedPlane, alignment: .any).first { lastTap = "estimate"; return position(hit) }
-        if let hit = arView.raycast(from: point, allowing: .existingPlaneInfinite, alignment: .vertical).first {
-            let p = position(hit)
-            if simd_distance(ray.origin, p) < 10 { lastTap = "far wall"; return p }
-        }
         lastTap = "missed"
         return nil
-    }
-
-    private func meshHit(from origin: SIMD3<Float>, direction: SIMD3<Float>, length: Float) -> SIMD3<Float>? {
-        arView?.scene.raycast(origin: origin, direction: simd_normalize(direction), length: length,
-                              query: .nearest, mask: .sceneUnderstanding, relativeTo: nil).first?.position
     }
 
     private func addMarker(at world: SIMD3<Float>) {
@@ -334,7 +402,7 @@ final class ARPreviewController {
             ? planes.map(\.y).min() : nil
     }
 
-    static let placedInstruction = "Here's your wall. The blue outline should match its edges. If it doesn't, Reset and tap again."
+    static let placedInstruction = "Here's your wall. The blue outline should match its edges. If it doesn't, Reset and measure again."
 
     private func markOutlet(at point: CGPoint, layout: WallLayout?) {
         guard let p = wallPoint(at: point, layout: layout) else {
@@ -351,7 +419,7 @@ final class ARPreviewController {
         // Taps give a rough wall. LiDAR points across it give its real angle and distance.
         let fitted = WallPlane.fit(left.cloud + right.cloud, left: left.world, right: right.world)
         guard var wall = fitted?.plane ?? WallPlane.through(left.world, right.world) else {
-            instruction = "Those taps are too close together. Tap the wall's right edge."
+            instruction = "Those points are too close together. Add the wall's right edge."
             return
         }
         let camera = right.ray.origin
@@ -361,7 +429,7 @@ final class ARPreviewController {
         let a = wall.hit(left.ray) ?? left.world, b = wall.hit(right.ray) ?? right.world
         let along = simd_dot(b - a, x)       // negative if the edges were tapped right to left
         guard abs(along) > 0.3 else {
-            instruction = "Those taps are too close together. Tap the wall's right edge."
+            instruction = "Those points are too close together. Add the wall's right edge."
             return
         }
         let start = along > 0 ? a : b
@@ -392,7 +460,7 @@ final class ARPreviewController {
         drawOutline(width: span, height: layout.map { Float($0.wall.height.meters) } ?? 2.4)
         if floor == nil {
             step = .floor
-            instruction = "Now tap the line where this wall meets the floor."
+            instruction = "Aim down at the line where this wall meets the floor, then tap Add point."
         } else {
             askForCeiling(layout: layout)
         }
@@ -400,8 +468,13 @@ final class ARPreviewController {
 
     /// Floor and ceiling taps only need the wall surface, so nothing has to be detected there.
     private func setFloor(at point: CGPoint, layout: WallLayout?) {
-        guard let plane, var t = wallTransform, let p = ray(at: point).flatMap({ plane.hit($0) }), p.y < lowestTapY + 0.1 else {
-            instruction = "Tap lower, right where the wall meets the floor."
+        guard let plane, var t = wallTransform, let ray = ray(at: point), let p = plane.hit(ray), p.y < lowestTapY + 0.1 else {
+            instruction = "Aim lower, right where the wall meets the floor."
+            return
+        }
+        guard ray.origin.y - p.y < Self.maxPhoneHeight else {
+            instruction = "That puts the floor \(Self.text(ray.origin.y - p.y)) below the phone, so the wall was read wrong. Tap Reset and measure again from closer."
+            DebugLog.write("rejected floor \(ray.origin.y - p.y) below phone")
             return
         }
         capture("floor", tap: point)
@@ -415,13 +488,13 @@ final class ARPreviewController {
     private func askForCeiling(layout: WallLayout?) {
         guard onMeasured != nil else { finish(height: nil, layout: layout); return }
         step = .ceiling
-        instruction = "Tilt up slowly and tap the line where this wall meets the ceiling."
+        instruction = "Tilt up slowly to the line where this wall meets the ceiling, then tap Add point."
     }
 
     private func setCeiling(at point: CGPoint, layout: WallLayout?) {
         guard let plane, let t = wallTransform, let p = ray(at: point).flatMap({ plane.hit($0) }),
               (1.2...6).contains(p.y - t.columns.3.y) else {
-            instruction = "That doesn't look like the ceiling. Tap where this wall meets the ceiling."
+            instruction = "That doesn't look like the ceiling. Aim where this wall meets the ceiling."
             return
         }
         capture("ceiling", tap: point)
@@ -431,9 +504,10 @@ final class ARPreviewController {
     func finish(height: Float?, layout: WallLayout?) {
         DebugLog.write("placed by taps: width \(span) height \(height.map { "\($0)" } ?? "kept")")
         step = .done
+        showSensing(false)
         isPlaced = true
         instruction = isConfident ? Self.placedInstruction
-            : "The phone couldn't see this wall clearly, so its size and position may be wrong. Clean the lenses, take the case off, then Reset and tap again."
+            : "The phone couldn't see this wall clearly, so its size and position may be wrong. Clean the lenses, take the case off, then Reset and measure again."
         let current = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.generation == current else { return }
@@ -470,7 +544,7 @@ final class ARPreviewController {
         let info = ProcessInfo.processInfo
         let config = arView?.session.configuration as? ARWorldTrackingConfiguration
         DebugLog.write("health: light \(Int(frame.lightEstimate?.ambientIntensity ?? -1)), features \(frame.rawFeaturePoints?.points.count ?? 0), "
-            + "depth \(frame.sceneDepth == nil ? "no" : "yes"), mesh on \(config?.sceneReconstruction == .mesh), planes on \(config.map { !$0.planeDetection.isEmpty } ?? false), "
+            + "depth \(frame.sceneDepth == nil ? "no" : "yes"), planes on \(config.map { !$0.planeDetection.isEmpty } ?? false), "
             + "thermal \(info.thermalState.rawValue), low power \(info.isLowPowerModeEnabled)")
     }
 
@@ -547,6 +621,53 @@ final class ARPreviewController {
     }
 }
 
+/// Fixed crosshair in the middle of the screen with a live reading. Green means a steady reading.
+final class CrosshairView: UIView {
+    private let ring = CAShapeLayer()
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        ring.fillColor = nil
+        ring.lineWidth = 2.5
+        layer.addSublayer(ring)
+        label.font = .monospacedDigitSystemFont(ofSize: 17, weight: .bold)
+        label.textColor = .white
+        label.textAlignment = .center
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        label.layer.cornerRadius = 8
+        label.clipsToBounds = true
+        addSubview(label)
+        show("Move the phone slowly", good: false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let c = CGPoint(x: bounds.midX, y: bounds.midY)
+        let path = UIBezierPath(arcCenter: c, radius: 22, startAngle: 0, endAngle: 2 * .pi, clockwise: true)
+        for (dx, dy) in [(1.0, 0.0), (-1, 0), (0, 1), (0, -1)] {
+            path.move(to: CGPoint(x: c.x + 4 * dx, y: c.y + 4 * dy))
+            path.addLine(to: CGPoint(x: c.x + 16 * dx, y: c.y + 16 * dy))
+        }
+        ring.path = path.cgPath
+        let size = label.sizeThatFits(bounds.size)
+        label.frame = CGRect(x: c.x - size.width / 2 - 8, y: c.y - 66, width: size.width + 16, height: size.height + 8)
+    }
+
+    func show(_ text: String, good: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring.strokeColor = (good ? UIColor.systemGreen : .systemRed).cgColor
+        CATransaction.commit()
+        guard label.text != text else { return }
+        label.text = text
+        setNeedsLayout()
+    }
+}
+
 struct ARViewContainer: UIViewRepresentable {
     let controller: ARPreviewController
     let layout: WallLayout?
@@ -562,10 +683,6 @@ struct ARViewContainer: UIViewRepresentable {
         view.session = hub.session
         let config = ARWorldTrackingConfiguration()
         config.planeDetection = [.horizontal, .vertical]
-        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
-            config.sceneReconstruction = .mesh   // LiDAR: taps work on blank walls
-            view.environment.sceneUnderstanding.options.insert(.collision)
-        }
         let controller = controller
         hub.onFrame = { [weak controller] in controller?.update($0) }
         hub.takeOver()
@@ -582,6 +699,12 @@ struct ARViewContainer: UIViewRepresentable {
         coaching.isUserInteractionEnabled = false   // never block taps if a plain wall is slow to detect
         view.addSubview(coaching)
         controller.arView = view
+        let crosshair = CrosshairView(frame: view.bounds)
+        crosshair.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(crosshair)
+        controller.crosshair = crosshair
+        view.debugOptions = [.showFeaturePoints, .showAnchorGeometry]
+        context.coordinator.updates = view.scene.subscribe(to: SceneEvents.Update.self) { [weak controller] _ in controller?.aim() }
         controller.onObstruction = onObstruction
         controller.onMeasured = onMeasured
         if let scanned {
@@ -601,6 +724,7 @@ struct ARViewContainer: UIViewRepresentable {
 
     static func dismantleUIView(_ view: ARView, coordinator: Coordinator) {
         ARHub.shared.onFrame = nil
+        coordinator.updates?.cancel()
         // A scanned room must keep tracking or its coordinates are lost. Home pauses it.
         if !coordinator.keepsRunning { view.session.pause() }
     }
@@ -611,6 +735,7 @@ struct ARViewContainer: UIViewRepresentable {
         let controller: ARPreviewController
         var layout: WallLayout?
         var keepsRunning = false
+        var updates: Cancellable?
         init(controller: ARPreviewController) { self.controller = controller }
 
         @objc func tapped(_ g: UITapGestureRecognizer) {
