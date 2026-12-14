@@ -28,14 +28,22 @@ struct WallPlane {
         return WallPlane(point: a, normal: simd_normalize(simd_cross(along, SIMD3(0, 1, 0))))
     }
 
-    /// Best upright plane through measured points that agrees roughly with the two taps.
-    /// Returns nil when too few points support one.
+    /// Best upright plane through the measured points between the two taps. Points from the rest of
+    /// the room are ignored, or they outvote a narrow wall. Returns nil unless the points between
+    /// the taps mostly agree on one surface; the taps alone are the better guess then.
     static func fit(_ cloud: [SIMD3<Float>], left: SIMD3<Float>, right: SIMD3<Float>) -> (plane: WallPlane, support: Float)? {
         guard let rough = through(left, right) else { return nil }
-        let stride = max(1, cloud.count / 700)
-        let points = Swift.stride(from: 0, to: cloud.count, by: stride).map { cloud[$0] }
-            .filter { rough.distance(to: $0) < 1 }
-        guard points.count >= 60 else { return nil }
+        var along = right - left
+        along.y = 0
+        let span = simd_length(along), bottom = min(left.y, right.y) - 0.2   // keep the floor out
+        along /= span
+        let between = cloud.filter {
+            let u = simd_dot($0 - left, along)
+            return u > 0.02 && u < span - 0.02 && $0.y > bottom && rough.distance(to: $0) < 0.5
+        }
+        let stride = max(1, between.count / 700)
+        let points = Swift.stride(from: 0, to: between.count, by: stride).map { between[$0] }
+        guard points.count >= 40 else { return nil }
 
         var random = SystemRandomNumberGenerator()
         var best: (plane: WallPlane, count: Int)?
@@ -43,13 +51,13 @@ struct WallPlane {
             let a = points[Int.random(in: 0..<points.count, using: &random)]
             let b = points[Int.random(in: 0..<points.count, using: &random)]
             guard let p = through(a, b), plausible(p, rough, left, right) else { continue }
-            let count = points.reduce(0) { $0 + (p.distance(to: $1) < 0.03 ? 1 : 0) }
+            let count = points.reduce(0) { $0 + (p.distance(to: $1) < 0.04 ? 1 : 0) }
             if count > best?.count ?? 0 { best = (p, count) }
         }
-        guard let best, best.count >= 40 else { return nil }
+        guard let best, best.count * 5 >= points.count * 2 else { return nil }
 
         // Least squares through the supporting points, seen from above.
-        let inliers = points.filter { best.plane.distance(to: $0) < 0.03 }
+        let inliers = points.filter { best.plane.distance(to: $0) < 0.04 }
         let mean = inliers.reduce(SIMD3<Float>.zero, +) / Float(inliers.count)
         var xx: Float = 0, xz: Float = 0, zz: Float = 0
         for p in inliers {
@@ -73,7 +81,7 @@ import ARKit
 
 extension ARFrame {
     /// LiDAR points in world coordinates, leaving out low-confidence ones.
-    func depthCloud(step: Int = 6) -> [SIMD3<Float>] {
+    func depthCloud(step: Int = 4) -> [SIMD3<Float>] {
         guard let scene = sceneDepth, let confidence = scene.confidenceMap else { return [] }
         let map = scene.depthMap
         CVPixelBufferLockBaseAddress(map, .readOnly)

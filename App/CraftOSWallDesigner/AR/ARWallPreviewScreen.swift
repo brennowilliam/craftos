@@ -365,7 +365,7 @@ final class ARPreviewController {
             return
         }
         let start = along > 0 ? a : b
-        isConfident = (fitted?.support ?? 0) >= 0.3
+        isConfident = fitted != nil
         plane = wall
         span = abs(along)
         measuredWidth = .meters(Double(span))
