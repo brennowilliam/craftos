@@ -95,6 +95,16 @@ final class DesignSession {
         select(w)
     }
 
+    /// Takes the size measured in AR and picks a column count that suits it.
+    func setTappedWall(width: Length, height: Length?) {
+        wall.width = Measured(width, source: .arTap)
+        if let height { wall.height = Measured(height, source: .arTap) }
+        boardAndBatten.columns = max(1, BoardAndBatten.columns(
+            forTargetSpacing: .inches(16), regionWidth: width,
+            battenWidth: boardAndBatten.battenProfile.faceWidth, edgeBattens: boardAndBatten.edgeBattens))
+        boardAndBatten.targetSpacing = nil
+    }
+
     func loadDemoWall() {
         let w = WallSpec(
             id: "demo", name: "Demo accent wall",

@@ -34,7 +34,6 @@ final class ARHub: NSObject, ARSessionDelegate {
     static let shared = ARHub()
 
     private(set) var session = ARSession()
-    var onAnchors: (() -> Void)?
     var onFrame: ((ARFrame) -> Void)?
     private var lastFrameTime: TimeInterval = 0
 
@@ -49,9 +48,6 @@ final class ARHub: NSObject, ARSessionDelegate {
     func takeOver() { session.delegate = self }
 
     func pause() { session.pause() }
-
-    func session(_ session: ARSession, didAdd anchors: [ARAnchor]) { onAnchors?() }
-    func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) { onAnchors?() }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard let onFrame, frame.timestamp - lastFrameTime > 0.5 else { return }
