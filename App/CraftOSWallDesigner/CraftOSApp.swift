@@ -54,6 +54,13 @@ struct HomeView: View {
             }
             Section("Start") {
                 Button {
+                    DebugLog.write("one wall by tapping")
+                    session.startTappedWall()
+                    path += [.design, .ar]
+                } label: {
+                    Label("Measure one wall (tap its corners)", systemImage: "hand.tap")
+                }
+                Button {
                     path.append(.scan)
                 } label: {
                     Label("Scan a room (LiDAR)", systemImage: "camera.metering.matrix")

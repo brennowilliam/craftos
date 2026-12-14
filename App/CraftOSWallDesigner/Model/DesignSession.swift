@@ -81,6 +81,20 @@ final class DesignSession {
         }
     }
 
+    static let tappedWallID = "tapped"
+    /// This wall gets its width from the two corner taps in AR.
+    var isMeasuringByTaps: Bool { wall.id == Self.tappedWallID }
+
+    /// One wall without a room scan. The width comes from AR; the height is a guess to verify.
+    func startTappedWall() {
+        let w = WallSpec(id: Self.tappedWallID, name: "My wall",
+                         width: Measured(.feet(12), source: .manual, status: .unverified),
+                         height: Measured(.feet(8), source: .manual, status: .unverified))
+        walls = [w]
+        scannedPlacements = [:]
+        select(w)
+    }
+
     func loadDemoWall() {
         let w = WallSpec(
             id: "demo", name: "Demo accent wall",

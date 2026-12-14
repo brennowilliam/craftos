@@ -26,7 +26,8 @@ struct ARWallPreviewScreen: View {
     #if !targetEnvironment(simulator)
     var arBody: some View {
         ZStack(alignment: .bottom) {
-            ARViewContainer(controller: controller, layout: session.layout, scanned: session.scannedPlacement) { obstruction in
+            ARViewContainer(controller: controller, layout: session.layout, scanned: session.scannedPlacement,
+                            onSpan: session.isMeasuringByTaps ? { session.wall.width = Measured($0, source: .arTap) } : nil) { obstruction in
                 session.addObstruction(obstruction)
             }
             .ignoresSafeArea()
@@ -35,7 +36,7 @@ struct ARWallPreviewScreen: View {
                 Text(controller.isMapping ? "Mapping the wall…" : controller.instruction)
                     .font(.callout).multilineTextAlignment(.center)
                     .padding(10).background(.thinMaterial, in: .rect(cornerRadius: 10))
-                if let w = controller.measuredWidth {
+                if let w = controller.measuredWidth, !session.isMeasuringByTaps {
                     Button("Use AR width \(w.formattedFeetInches(denominator: 8))") {
                         session.wall.width = Measured(w, source: .arTap)
                     }
@@ -89,6 +90,8 @@ final class ARPreviewController {
 
     @ObservationIgnored weak var arView: ARView?
     @ObservationIgnored var onObstruction: ((Obstruction) -> Void)?
+    /// Set when the taps measure the wall, instead of placing a wall of known width.
+    @ObservationIgnored var onSpan: ((Length) -> Void)?
     @ObservationIgnored private var leftTap: SIMD3<Float>?
     @ObservationIgnored private var markers: [AnchorEntity] = []
     @ObservationIgnored private var anchor: AnchorEntity?
@@ -176,8 +179,10 @@ final class ARPreviewController {
         }
         isMapping = false
         if let left = leftTap {
+            DebugLog.write("right tap \(DebugLog.text(world)) via \(lastTap)")
             placeWall(left: left, right: world, layout: layout)
         } else {
+            DebugLog.write("left tap \(DebugLog.text(world)) via \(lastTap)")
             leftTap = world
             addMarker(at: world)
             instruction = "Got the left side. Now tap the wall near its right corner."
@@ -322,9 +327,9 @@ final class ARPreviewController {
         let span = tapped + (leftGap ?? 0) + (rightGap ?? 0)
 
         // Start the layout at a real corner if one was found, otherwise centre it between the taps.
-        let designWidth = layout.map { Float($0.wall.width.meters) } ?? span
+        let designWidth = onSpan != nil ? span : layout.map { Float($0.wall.width.meters) } ?? span
         let start: Float
-        if let leftGap { start = -leftGap }
+        if onSpan != nil || leftGap != nil { start = -(leftGap ?? 0) }
         else if let rightGap { start = tapped + rightGap - designWidth }
         else { start = (tapped - designWidth) / 2 }
 
@@ -355,6 +360,7 @@ final class ARPreviewController {
             instruction = Self.placedInstruction
         }
         render(layout, force: true)
+        onSpan?(.meters(Double(span)))   // updates the design, which renders again at the real width
     }
 
     /// Screen point -> wall coordinates from the bottom-left corner. Uses the placed wall itself,
@@ -435,6 +441,7 @@ struct ARViewContainer: UIViewRepresentable {
     let layout: WallLayout?
     /// Set when this wall came from a scan whose AR session is still running.
     let scanned: simd_float4x4?
+    let onSpan: ((Length) -> Void)?
     let onObstruction: (Obstruction) -> Void
 
     func makeUIView(context: Context) -> ARView {
@@ -465,6 +472,7 @@ struct ARViewContainer: UIViewRepresentable {
         view.addSubview(coaching)
         controller.arView = view
         controller.onObstruction = onObstruction
+        controller.onSpan = onSpan
         if let scanned {
             // Observable state must not change while SwiftUI is building the view.
             let layout = layout
@@ -476,6 +484,7 @@ struct ARViewContainer: UIViewRepresentable {
     func updateUIView(_ view: ARView, context: Context) {
         context.coordinator.layout = layout
         controller.onObstruction = onObstruction
+        controller.onSpan = onSpan
         controller.render(layout)
     }
 

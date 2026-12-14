@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-/// Small text log in the app's Documents folder, restarted on each launch, so a failed scan or
+/// Small text log in the app's Documents folder, kept across launches up to a size limit, so a failed scan or
 /// placement can be read back from a connected phone. Holds no images.
 enum DebugLog {
     private static let queue = DispatchQueue(label: "com.craftos.debuglog")
@@ -9,8 +9,12 @@ enum DebugLog {
     private static let handle: FileHandle? = {
         guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
         let url = dir.appendingPathComponent("ar-log.txt")
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        return try? FileHandle(forWritingTo: url)
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if size == 0 || size > 200_000 { FileManager.default.createFile(atPath: url.path, contents: nil) }
+        let handle = try? FileHandle(forWritingTo: url)
+        _ = try? handle?.seekToEnd()
+        try? handle?.write(contentsOf: Data("== launch \(Date())\n".utf8))
+        return handle
     }()
 
     static func write(_ line: String) {

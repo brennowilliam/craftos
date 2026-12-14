@@ -11,6 +11,7 @@ struct RoomScanScreen: View {
     @State private var phase: Phase = .scanning
     @State private var scanID = 0
     @State private var errorText: String?
+    @State private var wallsFound = 0
 
     private enum Phase { case scanning, processing, finished }
 
@@ -25,7 +26,7 @@ struct RoomScanScreen: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             #if canImport(RoomPlan) && !targetEnvironment(simulator)
-            RoomCaptureRepresentable(finishRequested: phase != .scanning) { result in
+            RoomCaptureRepresentable(finishRequested: phase != .scanning, onWalls: { wallsFound = $0 }) { result in
                 phase = .finished
                 switch result {
                 case .success(let room):
@@ -39,7 +40,7 @@ struct RoomScanScreen: View {
                         let p = w.placement.columns.3
                         DebugLog.write("  \(w.spec.id) \(w.spec.width.value.formattedFeetInches()) x \(w.spec.height.value.formattedFeetInches()) at \(DebugLog.text(SIMD3(p.x, p.y, p.z)))")
                     }
-                    if walls.isEmpty { errorText = "No walls found. Try scanning again more slowly." }
+                    if walls.isEmpty { errorText = "No walls found. Scan again, or measure one wall by tapping its corners." }
                     else { path.append(.pickWall) }
                 case .failure(let error):
                     errorText = error.localizedDescription
@@ -54,9 +55,25 @@ struct RoomScanScreen: View {
 
             VStack(spacing: 12) {
                 if let e = errorText { Text(e).font(.footnote).padding(8).background(.thinMaterial, in: .rect(cornerRadius: 8)) }
+                if phase == .scanning {
+                    Text(wallsFound == 0
+                         ? "No walls found yet. Walk along the wall and sweep slowly across its corners, the floor and the next wall."
+                         : "Walls found: \(wallsFound). Keep going until your wall is outlined, then tap Done.")
+                        .font(.footnote).multilineTextAlignment(.center)
+                        .padding(8).background(.thinMaterial, in: .rect(cornerRadius: 8))
+                }
+                if wallsFound == 0 && phase != .processing {
+                    Button("Tap one wall instead") {
+                        DebugLog.write("switched from scan to tapping")
+                        session.startTappedWall()
+                        path = [.design, .ar]
+                    }
+                    .buttonStyle(.bordered).background(.thinMaterial, in: .capsule)
+                }
                 Button(buttonTitle) {
                     if phase == .finished {
                         errorText = nil
+                        wallsFound = 0
                         scanID += 1
                         phase = .scanning
                     } else {
@@ -64,8 +81,9 @@ struct RoomScanScreen: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(phase == .processing)
+                .disabled(phase == .processing || (phase == .scanning && wallsFound == 0))
             }
+            .padding(.horizontal, 16)
             .padding(.bottom, 30)
         }
         .navigationTitle("Scan")
@@ -84,13 +102,16 @@ struct RoomScanScreen: View {
 #if canImport(RoomPlan) && !targetEnvironment(simulator)
 struct RoomCaptureRepresentable: UIViewRepresentable {
     let finishRequested: Bool
+    var onWalls: (Int) -> Void
     var onResult: (Result<CapturedRoom, Error>) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onResult: onResult) }
+    func makeCoordinator() -> Coordinator { Coordinator(onWalls: onWalls, onResult: onResult) }
 
     func makeUIView(context: Context) -> RoomCaptureView {
         let view = RoomCaptureView(frame: .zero, arSession: ARHub.shared.makeFreshSession())
         view.delegate = context.coordinator
+        view.captureSession.delegate = context.coordinator
+        DebugLog.write("scan started")
         view.captureSession.run(configuration: RoomCaptureSession.Configuration())
         context.coordinator.view = view
         return view
@@ -107,17 +128,43 @@ struct RoomCaptureRepresentable: UIViewRepresentable {
     static func dismantleUIView(_ view: RoomCaptureView, coordinator: Coordinator) {
         // Leaving the screen discards the scan, so a late result must not navigate.
         coordinator.onResult = { _ in }
+        coordinator.onWalls = { _ in }
         if !coordinator.stopped { view.captureSession.stop() }
     }
 
     // NSCoding needs a stable Objective-C name for a nested class.
     @objc(CraftOSRoomCaptureCoordinator)
-    final class Coordinator: NSObject, RoomCaptureViewDelegate {
+    final class Coordinator: NSObject, RoomCaptureViewDelegate, RoomCaptureSessionDelegate {
+        var onWalls: (Int) -> Void
         var onResult: (Result<CapturedRoom, Error>) -> Void
+        /// Latest live result that had walls. The final pass can drop a wall seen on its own.
+        private var liveRoom: CapturedRoom?
+        private var liveWalls = 0
         weak var view: RoomCaptureView?
         var stopped = false
 
-        init(onResult: @escaping (Result<CapturedRoom, Error>) -> Void) { self.onResult = onResult }
+        init(onWalls: @escaping (Int) -> Void, onResult: @escaping (Result<CapturedRoom, Error>) -> Void) {
+            self.onWalls = onWalls
+            self.onResult = onResult
+        }
+
+        func captureSession(_ session: RoomCaptureSession, didUpdate room: CapturedRoom) {
+            DispatchQueue.main.async {
+                if !room.walls.isEmpty { self.liveRoom = room }
+                guard room.walls.count != self.liveWalls else { return }
+                self.liveWalls = room.walls.count
+                DebugLog.write("scan sees \(room.walls.count) walls")
+                self.onWalls(room.walls.count)
+            }
+        }
+
+        func captureSession(_ session: RoomCaptureSession, didProvide instruction: RoomCaptureSession.Instruction) {
+            DebugLog.write("scan hint: \(instruction)")
+        }
+
+        func captureSession(_ session: RoomCaptureSession, didEndWith data: CapturedRoomData, error: Error?) {
+            DebugLog.write("scan ended, error: \(error.map { "\($0)" } ?? "none")")
+        }
 
         // RoomCaptureViewDelegate inherits NSCoding.
         required init?(coder: NSCoder) { fatalError("not used") }
@@ -127,7 +174,11 @@ struct RoomCaptureRepresentable: UIViewRepresentable {
 
         func captureView(didPresent processedResult: CapturedRoom, error: Error?) {
             ARHub.shared.takeOver()
-            if let error { onResult(.failure(error)) } else { onResult(.success(processedResult)) }
+            DebugLog.write("final result: \(processedResult.walls.count) walls, last live: \(liveRoom?.walls.count ?? 0), error: \(error.map { "\($0)" } ?? "none")")
+            if !processedResult.walls.isEmpty { onResult(.success(processedResult)) }
+            else if let liveRoom { onResult(.success(liveRoom)) }
+            else if let error { onResult(.failure(error)) }
+            else { onResult(.success(processedResult)) }
         }
     }
 }
