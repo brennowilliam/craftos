@@ -96,7 +96,8 @@ struct WallPlane {
             if count > best?.count ?? 0 { best = (p, count) }
         }
         lastFitNote += ", best plane holds \(best?.count ?? 0) of \(points.count)"
-        guard let best, best.count * 5 >= points.count * 2 else { return nil }
+        // Most points must agree, or it is not clearly one flat wall: keep the line through the edges.
+        guard let best, best.count * 5 >= points.count * 3 else { return nil }
 
         // Least squares through the supporting points, seen from above.
         let inliers = points.filter { best.plane.distance(to: $0) < 0.04 }
@@ -113,8 +114,10 @@ struct WallPlane {
     }
 
     private static func plausible(_ p: WallPlane, _ rough: WallPlane, _ left: SIMD3<Float>, _ right: SIMD3<Float>) -> Bool {
-        abs(simd_dot(p.normal, rough.normal)) > 0.77   // within about 40 degrees
-            && p.distance(to: left) < 0.4 && p.distance(to: right) < 0.4
+        // The edges already fix the wall; the fit may only refine it. A large turn means it caught a
+        // neighbouring wall or furniture: one turned 22 degrees made a 41 3/4" wall read 45 1/2".
+        abs(simd_dot(p.normal, rough.normal)) > 0.9903   // within 8 degrees
+            && p.distance(to: left) < 0.1 && p.distance(to: right) < 0.1
     }
 }
 
