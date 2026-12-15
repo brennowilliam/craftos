@@ -5,7 +5,7 @@ import CraftCore
 import WallPanelEngine
 import CutList
 
-enum StyleKind: String, CaseIterable, Identifiable {
+enum StyleKind: String, CaseIterable, Identifiable, Codable {
     case boardAndBatten = "Board & batten"
     case pictureFrame = "Picture frame"
     var id: String { rawValue }
@@ -21,9 +21,32 @@ final class DesignSession {
     var wall: WallSpec = WallSpec(width: .scanned(.inches(144)), height: .scanned(.inches(96)))
     var extent = TreatmentExtent(bottom: .inches(5.5))
     var styleKind: StyleKind = .boardAndBatten
-    var boardAndBatten = BoardAndBattenOptions(columns: 6, rows: 3, railProfile: .oneByFour, bottomRail: false)
+    static let defaultBoardAndBatten = BoardAndBattenOptions(columns: 6, rows: 3, railProfile: .oneByFour, bottomRail: false)
+    var boardAndBatten = DesignSession.defaultBoardAndBatten
     var pictureFrame = PictureFrameOptions()
     var cutListOptions = CutListOptions()
+    /// The saved job this wall belongs to.
+    var jobID: UUID?
+
+    var design: WallDesign {
+        WallDesign(wall: wall, extent: extent, style: styleKind, boardAndBatten: boardAndBatten, pictureFrame: pictureFrame)
+    }
+
+    /// Opens a saved wall with its design.
+    func open(_ d: WallDesign, in job: UUID) {
+        jobID = job
+        walls = [d.wall]
+        scannedPlacements = [:]
+        wall = d.wall; extent = d.extent; styleKind = d.style
+        boardAndBatten = d.boardAndBatten; pictureFrame = d.pictureFrame
+    }
+
+    /// Starts a fresh design for a new wall.
+    func resetDesign() {
+        styleKind = .boardAndBatten
+        boardAndBatten = Self.defaultBoardAndBatten
+        pictureFrame = PictureFrameOptions()
+    }
 
     var style: PanelStyle {
         switch styleKind {
@@ -89,11 +112,12 @@ final class DesignSession {
 
     static let tappedWallID = "tapped"
     /// This wall gets its width from the two corner taps in AR.
-    var isMeasuringByTaps: Bool { wall.id == Self.tappedWallID }
+    var isMeasuringByTaps: Bool { wall.id.hasPrefix(Self.tappedWallID) }
 
     /// One wall without a room scan. The width comes from AR; the height is a guess to verify.
     func startTappedWall() {
-        let w = WallSpec(id: Self.tappedWallID, name: "My wall",
+        resetDesign()
+        let w = WallSpec(id: "\(Self.tappedWallID)-\(UUID().uuidString.prefix(6))", name: "Wall",
                          width: Measured(.feet(12), source: .manual, status: .unverified),
                          height: Measured(.feet(8), source: .manual, status: .unverified))
         walls = [w]
@@ -111,14 +135,10 @@ final class DesignSession {
         boardAndBatten.targetSpacing = nil
     }
 
-    func loadDemoWall() {
-        let w = WallSpec(
-            id: "demo", name: "Demo accent wall",
-            width: .scanned(.inches(139.75)), height: .scanned(.inches(96.25)),
-            openings: [Opening(id: "W1", kind: .window, x: .scanned(.inches(48)), y: .scanned(.inches(34)),
-                               width: .scanned(.inches(36)), height: .scanned(.inches(50)), casingWidth: .inches(3.5))],
-            obstructions: [Obstruction(id: "O1", kind: .outlet, centerX: .inches(22), centerY: .inches(16))])
-        walls = [w]
-        select(w)
-    }
+    static let demoWall = WallSpec(
+        id: "demo", name: "Accent wall",
+        width: .scanned(.inches(139.75)), height: .scanned(.inches(96.25)),
+        openings: [Opening(id: "W1", kind: .window, x: .scanned(.inches(48)), y: .scanned(.inches(34)),
+                           width: .scanned(.inches(36)), height: .scanned(.inches(50)), casingWidth: .inches(3.5))],
+        obstructions: [Obstruction(id: "O1", kind: .outlet, centerX: .inches(22), centerY: .inches(16))])
 }

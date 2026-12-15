@@ -5,136 +5,132 @@ import WallPanelEngine
 struct DesignerView: View {
     @Binding var path: [Route]
     @Environment(DesignSession.self) private var session
-    @State private var fixes = 0
+    @State private var showsDrawing = false
 
     var body: some View {
         @Bindable var s = session
-        ScrollView {
-            VStack(spacing: 22) {
-                preview
-                if let layout = session.layout, !layout.issues.isEmpty { IssueBanners(layout: layout, fixes: $fixes) }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Style").font(.headline).padding(.leading, 4)
-                    HStack(spacing: 12) {
-                        ForEach(StyleKind.allCases) { kind in
-                            StyleTile(kind: kind, isSelected: session.styleKind == kind) {
-                                withAnimation(.snappy) { session.styleKind = kind }
+        List {
+            switch session.layoutResult {
+            case .success(let layout):
+                Section {
+                    Button { showsDrawing = true } label: {
+                        ShopDrawing(layout: layout)
+                            .frame(maxWidth: .infinity, maxHeight: 340)
+                            .overlay(alignment: .bottomTrailing) {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                    .padding(6).background(.regularMaterial, in: .rect(cornerRadius: 6)).padding(6)
                             }
+                    }
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
+                    .accessibilityLabel("Drawing of the wall. Opens full screen.")
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(session.wall.sizeText).font(.headline.monospacedDigit())
+                            Spacer()
+                            ReadinessBadge(readiness: layout.readiness)
+                        }
+                        Text(summaryLine(layout)).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                let problems = layout.issues.filter { $0.severity >= .warning }
+                if !layout.issues.isEmpty {
+                    Section {
+                        NavigationLink { IssuesView() } label: {
+                            Label(problems.isEmpty ? "\(layout.issues.count) note\(layout.issues.count == 1 ? "" : "s")"
+                                                   : "\(problems.count) problem\(problems.count == 1 ? "" : "s") to fix",
+                                  systemImage: problems.isEmpty ? "info.circle" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(problems.isEmpty ? Color.secondary : Theme.warning)
                         }
                     }
                 }
-                layoutCard
-                Card(title: "Height") {
-                    Toggle("Full height", isOn: Binding(
-                        get: { session.extent.top == nil },
-                        set: { on in withAnimation(.snappy) { session.extent.top = on ? nil : .inches(36) } }))
-                    if session.extent.top != nil {
-                        Divider()
-                        InchSlider(title: "Top at", value: Binding(get: { session.extent.top ?? .inches(36) }, set: { session.extent.top = $0 }),
-                                   range: 24...72)
-                    }
-                    Divider()
-                    InchSlider(title: "Baseboard", value: $s.extent.bottom, range: 0...10)
-                }
-                outletsCard
+            case .failure(let error):
+                Section { Label(String(describing: error), systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
             }
-            .padding(Theme.padding)
+
+            Section("Style") {
+                Picker("Style", selection: $s.styleKind) {
+                    ForEach(StyleKind.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+            }
+
+            Section("Layout") {
+                switch session.styleKind {
+                case .boardAndBatten:
+                    CountRow(title: "Columns", value: Binding(
+                        get: { session.boardAndBatten.columns ?? 6 },
+                        set: { session.boardAndBatten.columns = $0; session.boardAndBatten.targetSpacing = nil }), range: 1...30)
+                    CountRow(title: "Rows", value: $s.boardAndBatten.rows, range: 1...8)
+                    Toggle("Baseboard is the bottom rail", isOn: Binding(
+                        get: { !session.boardAndBatten.bottomRail }, set: { session.boardAndBatten.bottomRail = !$0 }))
+                case .pictureFrame:
+                    CountRow(title: "Rows", value: $s.pictureFrame.rows, range: 1...4)
+                    InchSlider(title: "Frame width", value: $s.pictureFrame.targetFrameWidth, range: 12...60)
+                    InchSlider(title: "Margin", value: $s.pictureFrame.margin, range: 1...8)
+                }
+            }
+
+            Section("Profiles") {
+                switch session.styleKind {
+                case .boardAndBatten:
+                    ProfilePicker(title: "Battens", profile: $s.boardAndBatten.battenProfile)
+                    ProfilePicker(title: "Rails", profile: Binding(
+                        get: { session.boardAndBatten.railProfile ?? session.boardAndBatten.battenProfile },
+                        set: { session.boardAndBatten.railProfile = $0 }))
+                case .pictureFrame:
+                    ProfilePicker(title: "Molding", profile: $s.pictureFrame.profile)
+                }
+            }
+
+            Section("Extent") {
+                Toggle("Full height", isOn: Binding(
+                    get: { session.extent.top == nil },
+                    set: { session.extent.top = $0 ? nil : .inches(36) }))
+                if session.extent.top != nil {
+                    InchSlider(title: "Top at", value: Binding(get: { session.extent.top ?? .inches(36) }, set: { session.extent.top = $0 }),
+                               range: 24...72)
+                }
+                InchSlider(title: "Baseboard height", value: $s.extent.bottom, range: 0...10)
+            }
+
+            Section {
+                ForEach(session.wall.obstructions, id: \.id) { o in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(o.kind == .lightSwitch ? "Switch" : "Outlet") \(o.id)")
+                            Text("\(o.centerX.formattedInches(denominator: 4)) from left · \(o.centerY.formattedInches(denominator: 4)) up")
+                                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if !o.confirmed { Button("Keep") { session.confirmObstruction(o.id, keep: true) }.buttonStyle(.bordered).controlSize(.small) }
+                    }
+                    .swipeActions { Button("Delete", role: .destructive) { session.confirmObstruction(o.id, keep: false) } }
+                }
+            } header: {
+                Text("Outlets and switches")
+            } footer: {
+                Text("Add them in AR by turning on Outlets and tapping each one on the wall.")
+            }
         }
-        .screenBackground()
-        .safeAreaInset(edge: .bottom) { actionBar }
-        .navigationTitle(session.wall.name ?? "Design")
+        .listStyle(.insetGrouped)
+        .sheet(isPresented: $showsDrawing) {
+            if let layout = session.layout { DrawingViewer(layout: layout, title: session.wall.name ?? "Wall") }
+        }
+        .navigationTitle(session.wall.name ?? "Wall")
         .navigationBarTitleDisplayMode(.inline)
-        .tint(Theme.brand)
+        .toolbar {
+            ToolbarItemGroup(placement: .bottomBar) {
+                Button("View in AR") { path.append(.ar) }
+                Spacer()
+                Button("Verify") { path.append(.verify) }
+                Button("Cut list") { path.append(.cutList) }.fontWeight(.semibold)
+            }
+        }
+        .hidesTabBar()
         .sensoryFeedback(.selection, trigger: session.styleKind)
-        .sensoryFeedback(.success, trigger: fixes)
-    }
-
-    @ViewBuilder private var preview: some View {
-        switch session.layoutResult {
-        case .success(let layout):
-            VStack(spacing: 14) {
-                ElevationView(layout: layout)
-                    .clipShape(.rect(cornerRadius: 8))
-                    .frame(maxWidth: .infinity, maxHeight: 300)
-                    .accessibilityLabel("Drawing of the wall with its trim")
-                VStack(spacing: 4) {
-                    Text(session.wall.sizeText).font(.system(.title3, design: .rounded, weight: .semibold)).monospacedDigit()
-                    Text(summaryLine(layout)).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        .contentTransition(.numericText())
-                }
-                Button { path.append(.verify) } label: { ReadinessBadge(readiness: layout.readiness) }
-                    .buttonStyle(.plain)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity)
-            .cardBackground()
-        case .failure(let error):
-            Card { Label(String(describing: error), systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
-        }
-    }
-
-    private var layoutCard: some View {
-        @Bindable var s = session
-        return Card(title: "Layout") {
-            switch session.styleKind {
-            case .boardAndBatten:
-                CountRow(title: "Columns", value: Binding(
-                    get: { session.boardAndBatten.columns ?? 6 },
-                    set: { session.boardAndBatten.columns = $0; session.boardAndBatten.targetSpacing = nil }), range: 1...30)
-                Divider()
-                CountRow(title: "Rows", value: $s.boardAndBatten.rows, range: 1...8)
-                Divider()
-                ProfilePicker(title: "Battens", profile: $s.boardAndBatten.battenProfile)
-                Divider()
-                Toggle("Baseboard is the bottom rail", isOn: Binding(
-                    get: { !session.boardAndBatten.bottomRail }, set: { session.boardAndBatten.bottomRail = !$0 }))
-            case .pictureFrame:
-                CountRow(title: "Rows", value: $s.pictureFrame.rows, range: 1...4)
-                Divider()
-                InchSlider(title: "Frame width", value: $s.pictureFrame.targetFrameWidth, range: 12...60)
-                Divider()
-                InchSlider(title: "Margin", value: $s.pictureFrame.margin, range: 1...8)
-                Divider()
-                ProfilePicker(title: "Molding", profile: $s.pictureFrame.profile)
-            }
-        }
-    }
-
-    private var outletsCard: some View {
-        Card(title: "Outlets and switches") {
-            ForEach(session.wall.obstructions, id: \.id) { o in
-                HStack {
-                    Image(systemName: o.kind == .lightSwitch ? "lightswitch.on" : "poweroutlet.type.b").foregroundStyle(Theme.wood).frame(width: 28)
-                    VStack(alignment: .leading) {
-                        Text("\(o.kind == .lightSwitch ? "Switch" : "Outlet") \(o.id)")
-                        Text("\(o.centerX.formattedInches(denominator: 4)) from left, \(o.centerY.formattedInches(denominator: 4)) up")
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if !o.confirmed {
-                        Button("Keep") { session.confirmObstruction(o.id, keep: true) }.buttonStyle(.bordered)
-                    }
-                    Button(role: .destructive) { session.confirmObstruction(o.id, keep: false) } label: {
-                        Image(systemName: "trash").frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Remove")
-                }
-                Divider()
-            }
-            Text("Add them in the AR preview by tapping each one on the wall.").font(.footnote).foregroundStyle(.secondary)
-        }
-    }
-
-    private var actionBar: some View {
-        HStack(spacing: 10) {
-            Button { path.append(.ar) } label: { Label("See on wall", systemImage: "arkit") }.buttonStyle(PrimaryButtonStyle())
-            Button("Verify") { path.append(.verify) }.buttonStyle(SecondaryButtonStyle())
-            Button("Cut list") { path.append(.cutList) }.buttonStyle(SecondaryButtonStyle())
-        }
-        .lineLimit(1).minimumScaleFactor(0.7)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .padding(.horizontal, Theme.padding).padding(.top, 12).padding(.bottom, 6)
-        .background(.bar)
     }
 
     func summaryLine(_ l: WallLayout) -> String {
@@ -147,86 +143,53 @@ struct DesignerView: View {
     }
 }
 
-/// Layout problems, with the best alternative one tap away.
-private struct IssueBanners: View {
-    let layout: WallLayout
+/// Layout problems and the alternatives that avoid them.
+private struct IssuesView: View {
     @Environment(DesignSession.self) private var session
-    @Binding var fixes: Int
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let problems = layout.issues.filter { $0.severity >= .warning }
-        let notes = layout.issues.filter { $0.severity == .info }
-        let options = problems.isEmpty ? [] : session.alternatives.filter { warnings($0.layout) < problems.count }
-            .sorted { warnings($0.layout) < warnings($1.layout) }
-        VStack(spacing: 10) {
-            if !problems.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(problems.enumerated()), id: \.offset) { _, issue in
-                        Label(issue.message, systemImage: "exclamationmark.triangle.fill").font(.subheadline)
-                    }
-                    if let best = options.first {
-                        HStack {
-                            Button("Fix it") { withAnimation(.snappy) { session.apply(best) }; fixes += 1 }
-                                .buttonStyle(.borderedProminent).fontWeight(.semibold).foregroundStyle(Theme.onBrand)
-                            Text(best.label).font(.footnote).foregroundStyle(Color.primary.opacity(0.7))
-                            Spacer()
-                            if options.count > 1 {
-                                Menu("More") {
-                                    ForEach(Array(options.dropFirst().enumerated()), id: \.offset) { _, alt in
-                                        Button(alt.label) { withAnimation(.snappy) { session.apply(alt) }; fixes += 1 }
-                                    }
-                                }
-                                .font(.footnote.weight(.semibold))
-                            }
-                        }
+        List {
+            if let layout = session.layout {
+                Section("Found") {
+                    ForEach(Array(layout.issues.enumerated()), id: \.offset) { _, issue in
+                        Label(issue.message, systemImage: issue.severity == .info ? "info.circle" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(issue.severity == .info ? Color.secondary : Theme.warning)
+                            .font(.subheadline)
                     }
                 }
-                .foregroundStyle(Theme.warning)
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.warning.opacity(0.1), in: .rect(cornerRadius: Theme.radius))
-            }
-            ForEach(Array(notes.enumerated()), id: \.offset) { _, issue in
-                Label(issue.message, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+                let problems = layout.issues.filter { $0.severity >= .warning }.count
+                let options = session.alternatives.sorted { warnings($0.layout) < warnings($1.layout) }
+                if problems > 0, !options.isEmpty {
+                    Section {
+                        ForEach(Array(options.enumerated()), id: \.offset) { _, alt in
+                            Button {
+                                session.apply(alt)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Text(alt.label).foregroundStyle(.primary)
+                                    Spacer()
+                                    let w = warnings(alt.layout)
+                                    Text(w == 0 ? "No problems" : "\(w) problem\(w == 1 ? "" : "s")")
+                                        .font(.footnote).foregroundStyle(w == 0 ? Theme.good : Theme.warning)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("Try instead")
+                    } footer: {
+                        Text("Tap one to use it. You can change it again afterwards.")
+                    }
+                }
             }
         }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Layout check")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func warnings(_ l: WallLayout) -> Int { l.issues.filter { $0.severity >= .warning }.count }
-}
-
-private struct StyleTile: View {
-    let kind: StyleKind
-    let isSelected: Bool
-    let action: () -> Void
-
-    /// Small sample walls, laid out once by the real engine.
-    private static let samples: [StyleKind: WallLayout] = {
-        let wall = WallSpec(width: .scanned(.inches(120)), height: .scanned(.inches(72)))
-        let styles: [StyleKind: PanelStyle] = [
-            .boardAndBatten: .boardAndBatten(BoardAndBattenOptions(columns: 4, rows: 2, battenProfile: .oneByFour, railProfile: .oneBySix)),
-            .pictureFrame: .pictureFrame(PictureFrameOptions(profile: .oneByThree, rows: 1, targetFrameWidth: .inches(30), margin: .inches(7)))]
-        return styles.compactMapValues { try? WallPanelEngine.layout(WallDesignRequest(wall: wall, extent: TreatmentExtent(bottom: .zero), style: $0)) }
-    }()
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 10) {
-                if let layout = Self.samples[kind] { ElevationView(layout: layout).clipShape(.rect(cornerRadius: 8)) }
-                HStack(spacing: 5) {
-                    if isSelected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.brand) }
-                    Text(kind.rawValue).lineLimit(1).minimumScaleFactor(0.7)
-                }
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(CardButtonStyle())
-        .overlay { RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(Theme.brand, lineWidth: isSelected ? 2.5 : 0) }
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
 }
 
 private struct CountRow: View {
@@ -234,27 +197,10 @@ private struct CountRow: View {
     @Binding var value: Int
     let range: ClosedRange<Int>
     var body: some View {
-        Stepper(value: $value.animation(.snappy), in: range) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text("\(value)").font(.body.weight(.semibold).monospacedDigit()).contentTransition(.numericText()).padding(.trailing, 8)
-            }
+        Stepper(value: $value, in: range) {
+            LabeledContent(title) { Text("\(value)").monospacedDigit().foregroundStyle(.primary) }
         }
         .sensoryFeedback(.selection, trigger: value)
-    }
-}
-
-struct ReadinessBadge: View {
-    let readiness: Readiness
-    var body: some View {
-        let ready = readiness.level == .cutReady
-        let color = ready ? Theme.good : Theme.warning
-        Label(ready ? "Cut-ready" : "Concept · \(readiness.needsVerification.count) to verify before cutting",
-              systemImage: ready ? "checkmark.seal.fill" : "pencil.and.ruler.fill")
-            .font(.footnote.weight(.semibold)).foregroundStyle(color)
-            .padding(.horizontal, 12).padding(.vertical, 7)
-            .background(color.opacity(0.12), in: .capsule)
     }
 }
 
@@ -262,13 +208,8 @@ struct ProfilePicker: View {
     let title: String
     @Binding var profile: TrimProfile
     var body: some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Picker(title, selection: $profile) {
-                ForEach(TrimProfile.presets, id: \.self) { Text($0.name).tag($0) }
-            }
-            .labelsHidden()
+        Picker(title, selection: $profile) {
+            ForEach(TrimProfile.presets, id: \.self) { Text($0.name).tag($0) }
         }
     }
 }
@@ -279,8 +220,8 @@ struct InchSlider: View {
     @Binding var value: Length
     let range: ClosedRange<Double>
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack { Text(title); Spacer(); Text(value.formattedInches(denominator: 4)).font(.body.weight(.semibold).monospacedDigit()) }
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent(title) { Text(value.formattedInches(denominator: 4)).monospacedDigit().foregroundStyle(.primary) }
             Slider(value: Binding(get: { value.inches }, set: { value = .inches(($0 * 4).rounded() / 4) }), in: range)
                 .accessibilityLabel(title).accessibilityValue(value.formattedInches(denominator: 4))
         }

@@ -64,6 +64,7 @@ struct ARWallPreviewScreen: View {
             }
             .presentationDetents([.medium])
         }
+        .hidesTabBar()
         .navigationTitle("AR preview")
         .navigationBarTitleDisplayMode(.inline)
     }

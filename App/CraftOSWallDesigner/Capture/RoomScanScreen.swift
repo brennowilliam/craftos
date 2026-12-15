@@ -86,6 +86,7 @@ struct RoomScanScreen: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 30)
         }
+        .hidesTabBar()
         .navigationTitle("Scan")
         .navigationBarTitleDisplayMode(.inline)
     }

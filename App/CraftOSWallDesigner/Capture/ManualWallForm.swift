@@ -32,15 +32,17 @@ struct ManualWallForm: View {
             Button("Design this wall", action: design).buttonStyle(PrimaryButtonStyle())
                 .padding(.horizontal, Theme.padding).padding(.vertical, 10)
         }
+        .hidesTabBar()
         .navigationTitle("Enter wall size")
     }
 
     private func design() {
         do {
             let status: VerificationStatus = source == .manual ? .unverified : .verified
-            let wall = WallSpec(id: "manual", name: "Wall",
+            let wall = WallSpec(id: "manual-\(UUID().uuidString.prefix(6))", name: "Wall",
                                 width: Measured(try Length(parsing: width), source: source, status: status),
                                 height: Measured(try Length(parsing: height), source: source, status: status))
+            session.resetDesign()
             session.walls = [wall]
             session.select(wall)
             path.append(.design)

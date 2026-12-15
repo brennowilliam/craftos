@@ -6,36 +6,33 @@ struct WallPickerView: View {
     @Environment(DesignSession.self) private var session
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
+        List {
+            Section {
                 ForEach(session.walls, id: \.id) { wall in
                     Button {
+                        session.resetDesign()
                         session.select(wall)
                         path.append(.design)
                     } label: {
-                        HStack(spacing: 14) {
-                            RoundedRectangle(cornerRadius: 4).fill(Theme.wall)
-                                .aspectRatio(wall.width.value / wall.height.value, contentMode: .fit)
-                                .frame(width: 64, height: 48)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(wall.name ?? wall.id).font(.headline).foregroundStyle(Color.primary)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(wall.name ?? wall.id).foregroundStyle(.primary)
                                 Text(wall.sizeText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                                 if !wall.openings.isEmpty {
-                                    Text(wall.openings.map { $0.kind.rawValue.capitalized }.joined(separator: ", "))
-                                        .font(.caption).foregroundStyle(Theme.wood)
+                                    Text(wall.openings.map { $0.kind.rawValue.capitalized }.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
                                 }
                             }
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                         }
-                        .padding(14)
                     }
-                    .buttonStyle(CardButtonStyle())
                 }
+            } footer: {
+                Text("Pick the wall to design. Come back for the others.")
             }
-            .padding(Theme.padding)
         }
-        .screenBackground()
-        .navigationTitle("Pick a wall")
+        .listStyle(.insetGrouped)
+        .hidesTabBar()
+        .navigationTitle("Walls found")
     }
 }
