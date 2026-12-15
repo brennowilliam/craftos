@@ -1,0 +1,27 @@
+{
+  "wall": {
+    "id": "living-room-north",
+    "name": "Living room accent wall",
+    "width": {"value": "11' 7 3/4\"", "source": "lidarScan"},
+    "height": {"value": "8' 1/4\"", "source": "lidarScan"},
+    "openings": [
+      {"id": "W1", "kind": "window", "x": {"value": "48in", "source": "lidarScan"}, "y": {"value": "34in", "source": "lidarScan"},
+       "width": {"value": "36in", "source": "lidarScan"}, "height": {"value": "50in", "source": "lidarScan"}, "casingWidth": "3.5in"}
+    ],
+    "obstructions": [
+      {"id": "O1", "kind": "outlet", "centerX": "22in", "centerY": "16in", "detectedBy": "vision", "confidence": 0.91, "confirmed": true},
+      {"id": "S1", "kind": "lightSwitch", "centerX": "112in", "centerY": "48in", "detectedBy": "vision", "confidence": 0.58, "confirmed": false}
+    ]
+  },
+  "extent": {"bottom": "5.5in", "ceilingGap": "0in"},
+  "style": {
+    "type": "boardAndBatten",
+    "options": {"targetSpacing": "16in", "rows": 3, "battenProfile": "1x3", "railProfile": "1x4", "bottomRail": false}
+  },
+  "cutList": {
+    "stock": [
+      {"profileId": "1x3", "length": "8ft"}, {"profileId": "1x3", "length": "12ft"},
+      {"profileId": "1x4", "length": "8ft"}, {"profileId": "1x4", "length": "12ft"}, {"profileId": "1x4", "length": "16ft"}
+    ]
+  }
+}

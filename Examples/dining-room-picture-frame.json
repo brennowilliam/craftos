@@ -1,0 +1,20 @@
+{
+  "wall": {
+    "id": "dining-east",
+    "name": "Dining room wainscoting",
+    "width": {"value": "14' 2\"", "source": "tape", "status": "verified"},
+    "height": {"value": "8' 0\"", "source": "tape", "status": "verified"},
+    "openings": [
+      {"id": "D1", "kind": "door", "x": {"value": "8in", "source": "tape", "status": "verified"}, "y": {"value": "0in", "source": "tape", "status": "verified"},
+       "width": {"value": "32in", "source": "tape", "status": "verified"}, "height": {"value": "80in", "source": "tape", "status": "verified"}, "casingWidth": "3.5in"},
+      {"id": "W1", "kind": "window", "x": {"value": "92in", "source": "tape", "status": "verified"}, "y": {"value": "30in", "source": "tape", "status": "verified"},
+       "width": {"value": "40in", "source": "tape", "status": "verified"}, "height": {"value": "54in", "source": "tape", "status": "verified"}, "casingWidth": "3.5in"}
+    ],
+    "obstructions": [
+      {"id": "O1", "kind": "outlet", "centerX": "70in", "centerY": "14in"}
+    ]
+  },
+  "extent": {"bottom": "5.5in", "top": "40in"},
+  "style": {"type": "pictureFrame", "options": {"profile": "panel-molding-1.375", "targetFrameWidth": "28in", "margin": "3.5in"}},
+  "cutList": {"stock": [{"profileId": "panel-molding-1.375", "length": "8ft", "unitPrice": 11.48}]}
+}
