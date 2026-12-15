@@ -7,7 +7,7 @@ This first slice builds the reusable blocks the rest of the platform needs, star
  capture (RoomPlan, AR taps, tape/laser)        ┐
         │  WallSpec + Measured (provenance)      │  CraftCore
         ▼                                        ┘
- trade engines (WallPanelEngine; later wainscot cap, slat walls, closets, built-ins)
+ trade engines (WallPanelEngine; later ones: see Roadmap)
         │  WallLayout: pieces, fields, keep-outs, issues, readiness
         ├──────────────► CraftRender (elevations) / RealityKit (AR)
         ▼
@@ -37,3 +37,28 @@ sixteenths. Cut lengths are rounded to the nearest 1/16".
 Write a function `(WallSpec, TreatmentExtent, Options) throws -> WallLayout`, reuse `LayoutSupport` for
 keep-outs, clipping, outlet and reveal checks, add a `PanelStyle` case, and the cut list, renderer, AR
 preview and tools work with it unchanged.
+
+## Roadmap
+
+The goal is all finish carpentry. Accent walls come first because they exercise every shared layer on
+the simplest geometry. Trade engines, in order:
+
+| # | Engine | Adds | Status |
+|---|---|---|---|
+| 1 | Wall paneling: board and batten, picture frame | Trim on one flat wall | Done |
+| 2 | More wainscot styles, slat walls | Cap rails, raised and flat panels, repeated slats | Planned |
+| 3 | Trim takeoffs: baseboard, casing, crown | Runs around a whole room, inside and outside corners, compound miters | Planned |
+| 4 | Built-ins and cabinets: closets, mudroom benches, media walls | Depth: a box and panel engine, sheet nesting, doors, drawers, hardware | Planned |
+| 5 | Stairs: treads, risers, skirts, railings | Rise and run, local code checks, tight tolerances | Planned |
+
+Layers every engine shares:
+
+- Capture and verified measurements
+- Cut list, with stock optimization for boards now and sheets from step 4
+- Elevations and AR preview
+- Estimating and proposals (next)
+- Agent tools
+
+Trust in measurements underpins all of it. AR and scans are for concepts; nothing is cut-ready until the
+deciding dimensions are verified with a tape or laser. If AR proves too inaccurate on site, tape and laser
+become the main input and AR only shows the design, with the engines unchanged.
