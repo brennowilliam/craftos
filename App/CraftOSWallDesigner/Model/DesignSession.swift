@@ -42,6 +42,12 @@ final class DesignSession {
 
     var layout: WallLayout? { try? layoutResult.get() }
 
+    /// The wall from earlier in this visit, unless it was opened but never measured.
+    var recentLayout: WallLayout? {
+        guard walls.contains(where: { $0.id == wall.id }), !(isMeasuringByTaps && wall.width.source == .manual) else { return nil }
+        return layout
+    }
+
     var cutList: CutListResult? { layout.map { CutListBuilder.build($0, options: cutListOptions) } }
 
     var alternatives: [WallPanelEngine.Alternative] { WallPanelEngine.alternatives(request, limit: 3) }

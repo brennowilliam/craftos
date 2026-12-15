@@ -28,32 +28,37 @@ struct VerifyView: View {
         return out
     }
 
+    private func isVerified(_ f: Field) -> Bool { f.measured.isCutGrade(tolerance: .inches(1.0 / 8)) }
+
     var body: some View {
-        List {
-            if let layout = session.layout { Section { ReadinessBadge(readiness: layout.readiness) } }
-            Section("Measure these before cutting") {
-                ForEach(fields) { f in
-                    Button { editing = f } label: {
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(f.name)
-                                Text(provenance(f.measured)).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(f.measured.value.formattedFeetInches()).monospacedDigit()
-                            Image(systemName: f.measured.isCutGrade(tolerance: .inches(1.0 / 8)) ? "checkmark.seal.fill" : "circle.dashed")
-                                .foregroundStyle(f.measured.isCutGrade(tolerance: .inches(1.0 / 8)) ? .green : .orange)
-                        }
-                    }
-                    .foregroundStyle(.primary)
+        ScrollView {
+            VStack(spacing: 22) {
+                let done = fields.filter(isVerified).count
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(done == fields.count ? "Ready to cut" : "\(done) of \(fields.count) checked")
+                        .font(.system(.title2, design: .rounded, weight: .bold)).contentTransition(.numericText())
+                    ProgressView(value: Double(done), total: Double(fields.count)).tint(Theme.cream)
+                    Text("Measure widths at a few heights and use the smallest. Scans are within an inch or so; cuts need 1/16\".")
+                        .font(.footnote).opacity(0.85)
                 }
+                .foregroundStyle(Theme.cream)
+                .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.wall, in: .rect(cornerRadius: Theme.radius))
+                .animation(.snappy, value: done)
+
+                Card(title: "Measure these before cutting", spacing: 12) {
+                    ForEach(Array(fields.enumerated()), id: \.element.id) { n, f in
+                        if n > 0 { Divider() }
+                        Button { editing = f } label: { row(f) }.buttonStyle(.plain)
+                    }
+                }
+                .sensoryFeedback(.success, trigger: done)
             }
-            Section {
-                Text("Measure widths at a few heights and use the smallest. Scans are within an inch or so; cuts need 1/16\".")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
+            .padding(Theme.padding)
         }
+        .screenBackground()
         .navigationTitle("Verify")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editing) { f in
             MeasurementEntry(field: f) { value, source in
                 apply(f.id, value: value, source: source)
@@ -63,10 +68,46 @@ struct VerifyView: View {
         }
     }
 
-    func provenance(_ m: Measured) -> String {
-        var s = "\(m.source.rawValue), \(m.status.rawValue)"
-        if let u = m.uncertainty { s += ", ±\(u.formattedInches(denominator: 16))" }
-        return s
+    private func row(_ f: Field) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon(f.measured.source)).foregroundStyle(Theme.wood).frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(f.name).multilineTextAlignment(.leading)
+                Text(provenance(f.measured)).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Text(f.measured.value.formattedFeetInches()).font(.body.weight(.semibold).monospacedDigit())
+            Image(systemName: isVerified(f) ? "checkmark.circle.fill" : "circle.dashed")
+                .font(.title3).foregroundStyle(isVerified(f) ? Theme.good : Theme.warning)
+                .accessibilityLabel(isVerified(f) ? "Checked" : "Not checked")
+        }
+        .contentShape(.rect)
+    }
+
+    private func icon(_ source: MeasurementSource) -> String {
+        switch source {
+        case .lidarScan: return "cube.transparent"
+        case .arTap: return "viewfinder"
+        case .laser: return "laser.burst"
+        case .tape: return "ruler"
+        case .manual: return "pencil"
+        case .derived: return "function"
+        case .assumed: return "questionmark.circle"
+        }
+    }
+
+    private func provenance(_ m: Measured) -> String {
+        let name: String
+        switch m.source {
+        case .lidarScan: name = "From the scan"
+        case .arTap: name = "Measured in AR"
+        case .laser: name = "Laser"
+        case .tape: name = "Tape"
+        case .manual: name = "Entered by hand"
+        case .derived: name = "Calculated"
+        case .assumed: name = "Assumed"
+        }
+        return m.uncertainty.map { "\(name), ±\($0.formattedInches(denominator: 16))" } ?? name
     }
 
     func apply(_ id: String, value: Length, source: MeasurementSource) {
@@ -108,9 +149,10 @@ struct MeasurementEntry: View {
                     .pickerStyle(.segmented)
                 }
                 Section {
-                    Text("Scanned: \(field.measured.value.formattedFeetInches())").foregroundStyle(.secondary)
+                    Text("Current value: \(field.measured.value.formattedFeetInches())").foregroundStyle(.secondary)
                 }
             }
+            .themedList()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { if let v = try? Length(parsing: text) { onSave(v, source) } }

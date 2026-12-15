@@ -18,8 +18,9 @@ struct ARWallPreviewScreen: View {
 
     var body: some View {
         #if targetEnvironment(simulator)
-        ContentUnavailableView("AR needs a device", systemImage: "arkit",
-                               description: Text("Run on an iPhone or iPad to see the layout on your wall."))
+        ARHUDSample()
+            .navigationTitle("AR preview")
+            .navigationBarTitleDisplayMode(.inline)
         #else
         arBody
         #endif
@@ -27,73 +28,29 @@ struct ARWallPreviewScreen: View {
 
     #if !targetEnvironment(simulator)
     var arBody: some View {
-        ZStack(alignment: .bottom) {
+        ZStack {
             ARViewContainer(controller: controller, layout: session.layout, scanned: session.scannedPlacement,
                             onMeasured: session.isMeasuringByTaps ? { session.setTappedWall(width: $0, height: $1) } : nil) { obstruction in
                 session.addObstruction(obstruction)
             }
             .ignoresSafeArea()
 
-            VStack(spacing: 10) {
-                Text(controller.instruction)
-                    .font(.callout).multilineTextAlignment(.center)
-                    .padding(10).background(.thinMaterial, in: .rect(cornerRadius: 10))
-                if let w = controller.measuredWidth, !session.isMeasuringByTaps {
-                    Button("Use AR width \(w.formattedFeetInches(denominator: 8))") {
-                        session.wall.width = Measured(w, source: .arTap)
-                    }
-                    .buttonStyle(.bordered)
-                    .font(.caption)
-                }
-                if controller.isPlaced && !controller.placedFromScan {
-                    Text("\(session.wall.width.value.formattedFeetInches(denominator: 2)) wide × \(session.wall.height.value.formattedFeetInches(denominator: 2)) high")
-                        .font(.title3.bold().monospacedDigit())
-                        .padding(8).background(.thinMaterial, in: .rect(cornerRadius: 10))
-                    Button("Wrong size? Enter the real width") { asksWidth = true }
-                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-                }
-                if controller.step != .done {
-                    Button { controller.addPoint(layout: session.layout) } label: {
-                        Label("Add point", systemImage: "plus.circle.fill").font(.title3.bold()).padding(.horizontal, 20).padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-                }
-                if controller.step == .ceiling {
-                    Button("Skip: keep \(session.wall.height.value.formattedFeetInches(denominator: 2)) high") {
-                        controller.finish(height: nil, layout: session.layout)
-                    }
-                    .buttonStyle(.bordered).background(.thinMaterial, in: .capsule)
-                }
-                HStack {
-                    if controller.placedFromScan {
-                        Button("Measure it again") { controller.reset() }
-                    } else {
-                        Button("Reset") { controller.reset() }
-                        if let scanned = session.scannedPlacement {
-                            Button("Use scan") { controller.placeFromScan(scanned, layout: session.layout) }
-                        }
-                    }
-                    if controller.isPlaced {
-                        Toggle("Tap outlets", isOn: $controller.outletMode).toggleStyle(.button)
-                        Button("Detect") { controller.detectOutlets() }
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .font(.footnote)
-                Text(controller.status)
-                    .font(.caption2.monospaced())
-                    .padding(6).background(.thinMaterial, in: .rect(cornerRadius: 6))
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 24)
-        }
-        .overlay(alignment: .top) {
-            Toggle(isOn: $controller.savesPhotos) {
-                Label(controller.savesPhotos ? "Saving debug photos of this room" : "Save debug photos", systemImage: "camera")
-            }
-            .toggleStyle(.button).font(.caption).tint(.red)
-            .background(.thinMaterial, in: .capsule)
-            .padding(.top, 8)
+            let measured = controller.isPlaced && !controller.placedFromScan
+            ARHUD(step: stepNumber, stepCount: session.isMeasuringByTaps ? 4 : 3, instruction: controller.instruction,
+                  size: measured ? "\(session.wall.width.value.formattedFeetInches(denominator: 2)) × \(session.wall.height.value.formattedFeetInches(denominator: 2))" : nil,
+                  canFixWidth: measured,
+                  arWidth: session.isMeasuringByTaps ? nil : controller.measuredWidth?.formattedFeetInches(denominator: 8),
+                  skipTitle: controller.step == .ceiling ? "Skip: keep \(session.wall.height.value.formattedFeetInches(denominator: 2)) high" : nil,
+                  isPlaced: controller.isPlaced, placedFromScan: controller.placedFromScan, hasScan: session.scannedPlacement != nil,
+                  outletMode: $controller.outletMode, savesPhotos: $controller.savesPhotos, showsDetails: $controller.showsDetails,
+                  status: controller.status,
+                  onAdd: { controller.addPoint(layout: session.layout) },
+                  onSkip: { controller.finish(height: nil, layout: session.layout) },
+                  onReset: { controller.reset() },
+                  onUseScan: { if let scanned = session.scannedPlacement { controller.placeFromScan(scanned, layout: session.layout) } },
+                  onFixWidth: { asksWidth = true },
+                  onUseARWidth: { if let w = controller.measuredWidth { session.wall.width = Measured(w, source: .arTap) } },
+                  onDetect: { controller.detectOutlets() })
         }
         .sheet(isPresented: $asksWidth) {
             RealWidthEntry(current: session.wall.width.value) { width in
@@ -109,6 +66,16 @@ struct ARWallPreviewScreen: View {
         }
         .navigationTitle("AR preview")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var stepNumber: Int? {
+        switch controller.step {
+        case .left: return 1
+        case .right: return 2
+        case .floor: return 3
+        case .ceiling: return 4
+        case .done: return nil
+        }
     }
     #endif
 }
@@ -128,6 +95,7 @@ struct RealWidthEntry: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .themedList()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fix size") { if let v = try? Length(parsing: text) { onSave(v) } }
@@ -156,6 +124,10 @@ final class ARPreviewController {
     /// Off until the user asks for it: the photos show their home.
     var savesPhotos = false {
         didSet { if savesPhotos && !oldValue { DebugCapture.startRecording() } }
+    }
+    /// Shows ARKit's points, planes and status line, so a lost wall is visible.
+    var showsDetails = false {
+        didSet { showSensing(step != .done) }
     }
     /// Distance between the left and right edge taps.
     var measuredWidth: Length?
@@ -250,9 +222,9 @@ final class ARPreviewController {
         if step == .done, outletMode { markOutlet(at: point, layout: layout) }
     }
 
-    /// Shows the points and planes AR has found while measuring, so a lost wall is visible.
+    /// Shows the crosshair while measuring, plus what AR has found when details are on.
     private func showSensing(_ on: Bool) {
-        arView?.debugOptions = on ? [.showFeaturePoints, .showAnchorGeometry] : []
+        arView?.debugOptions = on && showsDetails ? [.showFeaturePoints, .showAnchorGeometry] : []
         crosshair?.isHidden = !on
     }
 
@@ -730,53 +702,6 @@ final class ARPreviewController {
     }
 }
 
-/// Fixed crosshair in the middle of the screen with a live reading. Green means a steady reading.
-final class CrosshairView: UIView {
-    private let ring = CAShapeLayer()
-    private let label = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        ring.fillColor = nil
-        ring.lineWidth = 2.5
-        layer.addSublayer(ring)
-        label.font = .monospacedDigitSystemFont(ofSize: 17, weight: .bold)
-        label.textColor = .white
-        label.textAlignment = .center
-        label.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-        label.layer.cornerRadius = 8
-        label.clipsToBounds = true
-        addSubview(label)
-        show("Move the phone slowly", good: false)
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let c = CGPoint(x: bounds.midX, y: bounds.midY)
-        let path = UIBezierPath(arcCenter: c, radius: 22, startAngle: 0, endAngle: 2 * .pi, clockwise: true)
-        for (dx, dy) in [(1.0, 0.0), (-1, 0), (0, 1), (0, -1)] {
-            path.move(to: CGPoint(x: c.x + 4 * dx, y: c.y + 4 * dy))
-            path.addLine(to: CGPoint(x: c.x + 16 * dx, y: c.y + 16 * dy))
-        }
-        ring.path = path.cgPath
-        let size = label.sizeThatFits(bounds.size)
-        label.frame = CGRect(x: c.x - size.width / 2 - 8, y: c.y - 66, width: size.width + 16, height: size.height + 8)
-    }
-
-    func show(_ text: String, good: Bool) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        ring.strokeColor = (good ? UIColor.systemGreen : .systemRed).cgColor
-        CATransaction.commit()
-        guard label.text != text else { return }
-        label.text = text
-        setNeedsLayout()
-    }
-}
-
 struct ARViewContainer: UIViewRepresentable {
     let controller: ARPreviewController
     let layout: WallLayout?
@@ -812,7 +737,6 @@ struct ARViewContainer: UIViewRepresentable {
         crosshair.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(crosshair)
         controller.crosshair = crosshair
-        view.debugOptions = [.showFeaturePoints, .showAnchorGeometry]
         context.coordinator.updates = view.scene.subscribe(to: SceneEvents.Update.self) { [weak controller] _ in controller?.aim() }
         controller.onObstruction = onObstruction
         controller.onMeasured = onMeasured
@@ -853,4 +777,5 @@ struct ARViewContainer: UIViewRepresentable {
         }
     }
 }
+
 #endif

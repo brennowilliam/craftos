@@ -59,8 +59,8 @@ struct RoomScanScreen: View {
                     Text(wallsFound == 0
                          ? "No walls found yet. Walk along the wall and sweep slowly across its corners, the floor and the next wall."
                          : "Walls found: \(wallsFound). Keep going until your wall is outlined, then tap Done.")
-                        .font(.footnote).multilineTextAlignment(.center)
-                        .padding(8).background(.thinMaterial, in: .rect(cornerRadius: 8))
+                        .font(.subheadline).multilineTextAlignment(.center)
+                        .padding(14).background(.ultraThinMaterial, in: .rect(cornerRadius: 18))
                 }
                 if wallsFound == 0 && phase != .processing {
                     Button("Measure one wall instead") {
@@ -68,7 +68,7 @@ struct RoomScanScreen: View {
                         session.startTappedWall()
                         path = [.design, .ar]
                     }
-                    .buttonStyle(.bordered).background(.thinMaterial, in: .capsule)
+                    .font(.subheadline.weight(.semibold)).hudPill()
                 }
                 Button(buttonTitle) {
                     if phase == .finished {
@@ -80,7 +80,7 @@ struct RoomScanScreen: View {
                         phase = .processing
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PrimaryButtonStyle.overCamera)
                 .disabled(phase == .processing || (phase == .scanning && wallsFound == 0))
             }
             .padding(.horizontal, 16)

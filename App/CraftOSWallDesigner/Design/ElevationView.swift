@@ -5,8 +5,8 @@ import WallPanelEngine
 /// Front elevation of a layout, drawn with Canvas. Mirrors CraftRender's SVG.
 struct ElevationView: View {
     let layout: WallLayout
-    var wallColor = Color(red: 0.24, green: 0.35, blue: 0.30)
-    var trimColor = Color(red: 0.34, green: 0.47, blue: 0.42)
+    var wallColor = Theme.wall
+    var trimColor = Theme.trim
 
     var body: some View {
         Canvas { ctx, size in

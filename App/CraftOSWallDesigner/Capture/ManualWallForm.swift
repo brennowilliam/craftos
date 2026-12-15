@@ -22,25 +22,31 @@ struct ManualWallForm: View {
                 }
             }
             Section {
-                Text("Add doors, windows and outlets from the designer. Tape and laser values count as verified.")
+                Text("You can add outlets later in the AR preview. Tape and laser values count as verified.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if let error { Text(error).foregroundStyle(.red) }
-            Button("Design this wall") {
-                do {
-                    let status: VerificationStatus = source == .manual ? .unverified : .verified
-                    let wall = WallSpec(id: "manual", name: "Wall",
-                                        width: Measured(try Length(parsing: width), source: source, status: status),
-                                        height: Measured(try Length(parsing: height), source: source, status: status))
-                    session.walls = [wall]
-                    session.select(wall)
-                    path.append(.design)
-                } catch {
-                    self.error = "\(error)"
-                }
-            }
         }
-        .navigationTitle("Enter wall")
+        .themedList()
+        .safeAreaInset(edge: .bottom) {
+            Button("Design this wall", action: design).buttonStyle(PrimaryButtonStyle())
+                .padding(.horizontal, Theme.padding).padding(.vertical, 10)
+        }
+        .navigationTitle("Enter wall size")
+    }
+
+    private func design() {
+        do {
+            let status: VerificationStatus = source == .manual ? .unverified : .verified
+            let wall = WallSpec(id: "manual", name: "Wall",
+                                width: Measured(try Length(parsing: width), source: source, status: status),
+                                height: Measured(try Length(parsing: height), source: source, status: status))
+            session.walls = [wall]
+            session.select(wall)
+            path.append(.design)
+        } catch {
+            self.error = "\(error)"
+        }
     }
 }
 
